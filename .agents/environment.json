@@ -1,0 +1,3 @@
+{
+  "install": "uv sync --python 3.12 --frozen && uv tool install --python 3.12 --force -e . && npm --prefix desktop ci --no-audit --no-fund && touch \"$HOME/.bashrc\" && (sed -i '/case \\$- in/,/esac/d' \"$HOME/.bashrc\" 2>/dev/null || true) && (grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.bashrc\" || echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.bashrc\")"
+}
