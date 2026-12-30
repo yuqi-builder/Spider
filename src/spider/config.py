@@ -12,7 +12,33 @@ DEFAULT_API_PORT = 9999
 DEFAULT_CERT_PORT = 9998
 DEFAULT_HOST = "127.0.0.1"
 INLINE_BODY_LIMIT = 64 * 1024
+DEFAULT_BODY_MATCH_LIMIT = 256 * 1024
+DEFAULT_MAX_FLOWS = 5000
 DEFAULT_TTL = "30m"  # default ttl for rules created via CLI / MCP
+DEFAULT_SESSION = "default"
+
+DEFAULT_REDACT_HEADERS = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+]
+DEFAULT_REDACT_FIELDS = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "api_key",
+    "apikey",
+    "private_key",
+    "client_secret",
+]
 
 
 def home() -> Path:
@@ -23,6 +49,10 @@ def home() -> Path:
 
 def db_path() -> Path:
     return home() / "spider.db"
+
+
+def settings_path() -> Path:
+    return home() / "settings.json"
 
 
 def bodies_dir() -> Path:
@@ -65,7 +95,10 @@ def get_or_create_token() -> str:
             return t
     t = secrets.token_urlsafe(24)
     p.write_text(t)
-    os.chmod(p, 0o600)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
     return t
 
 

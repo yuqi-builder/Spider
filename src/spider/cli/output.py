@@ -10,7 +10,15 @@ from typing import Any
 
 from .client import SpiderError
 
-EXIT_OK, EXIT_ERR, EXIT_ARGS, EXIT_NOT_FOUND, EXIT_TIMEOUT, EXIT_NO_DAEMON = 0, 1, 2, 3, 4, 10
+EXIT_OK, EXIT_ERR, EXIT_ARGS, EXIT_NOT_FOUND, EXIT_TIMEOUT, EXIT_ASSERT_FAILED, EXIT_NO_DAEMON = (
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    10,
+)
 
 _mode: str | None = None  # "json" | "table" | None(auto)
 
@@ -40,6 +48,8 @@ def exit_code_for(code: str) -> int:
         return EXIT_NOT_FOUND
     if code == "TIMEOUT":
         return EXIT_TIMEOUT
+    if code == "ASSERT_FAILED":
+        return EXIT_ASSERT_FAILED
     if code in ("BAD_REQUEST", "INVALID_RULE", "INVALID_PATCH", "INVALID_ARGS"):
         return EXIT_ARGS
     return EXIT_ERR
@@ -82,8 +92,17 @@ def table(rows: list[list[Any]], headers: list[str], max_widths: dict[int, int] 
 
 def flow_row(f: dict) -> list[Any]:
     status = f.get("status") if f.get("status") is not None else ("ERR" if f.get("error") else "-")
-    return [f["id"], fmt_time(f.get("time")), f["method"], status, f"{f['ms']}ms" if f.get("ms") is not None else "-",
-            fmt_size(f.get("size")), f.get("mocked_by") or "", f["url"]]
+    tag = f.get("mocked_by") or ("WS" if f.get("is_websocket") else "")
+    return [
+        f["id"],
+        fmt_time(f.get("time")),
+        f["method"],
+        status,
+        f"{f['ms']}ms" if f.get("ms") is not None else "-",
+        fmt_size(f.get("size")),
+        tag,
+        f["url"],
+    ]
 
 
 FLOW_HEADERS = ["ID", "TIME", "METHOD", "STATUS", "TIME_MS", "SIZE", "MOCK", "URL"]
@@ -91,8 +110,9 @@ FLOW_HEADERS = ["ID", "TIME", "METHOD", "STATUS", "TIME_MS", "SIZE", "MOCK", "UR
 
 def flows_table(data: dict) -> str:
     t = table([flow_row(f) for f in data["items"]], FLOW_HEADERS, {7: 100})
-    foot = f"\n{len(data['items'])} of {data['total']} flows" + (" (truncated, use --limit/--offset)" if data.get(
-        "truncated") else "")
+    foot = f"\n{len(data['items'])} of {data['total']} flows" + (
+        " (truncated, use --limit/--offset)" if data.get("truncated") else ""
+    )
     return t + foot
 
 
@@ -101,6 +121,7 @@ def compact_rule(r: dict) -> dict:
         "id": r["id"],
         "name": r.get("name"),
         "group": r.get("group"),
+        "session": r.get("session"),
         "status": r.get("status"),
         "enabled": r.get("enabled"),
         "priority": r.get("priority"),
@@ -118,6 +139,17 @@ def rules_table(data: dict) -> str:
     for r in data["items"]:
         hits = f"{r['hits']}/{r['times']}" if r.get("times") else str(r["hits"])
         ttl = f"{r['ttl_remaining']}s" if r.get("ttl_remaining") is not None else "∞"
-        rows.append([r["id"], r.get("group") or "-", r["status"], r.get("source") or "", r.get("priority"), hits, ttl,
-                     r["match_spec"], r["summary"]])
+        rows.append(
+            [
+                r["id"],
+                r.get("group") or "-",
+                r["status"],
+                r.get("source") or "",
+                r.get("priority"),
+                hits,
+                ttl,
+                r["match_spec"],
+                r["summary"],
+            ]
+        )
     return table(rows, ["ID", "GROUP", "STATUS", "SOURCE", "PRI", "HITS", "TTL", "MATCH", "ACTION"], {7: 55, 8: 45})

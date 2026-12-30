@@ -49,21 +49,42 @@ class Client:
             e = data.get("error") or {}
         except ValueError:
             e = {}
-        raise SpiderError(e.get("code") or f"HTTP_{r.status_code}", e.get("message") or r.text[:200], e.get("hint"),
-                          r.status_code)
+        raise SpiderError(
+            e.get("code") or f"HTTP_{r.status_code}",
+            e.get("message") or r.text[:200],
+            e.get("hint"),
+            r.status_code,
+        )
 
-    def request(self, method: str, path: str, *, params: dict | None = None, json_body: Any = None,
-                timeout: float = 15) -> Any:
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json_body: Any = None,
+        timeout: float = 15,
+    ) -> Any:
         params = {k: v for k, v in (params or {}).items() if v not in (None, "", False)}
         try:
             with httpx.Client(trust_env=False, timeout=timeout) as http:
                 r = http.request(method, self.url + path, params=params, json=json_body, headers=self.headers)
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            raise SpiderError("DAEMON_NOT_RUNNING", f"cannot connect to spider at {self.url}",
-                              "run `spider start`") from e
+            raise SpiderError("DAEMON_NOT_RUNNING", f"cannot connect to spider at {self.url}", "run `spider start`") from e
         if r.status_code >= 400:
             self._raise(r)
         return r.json()
+
+    def get_text(self, path: str, *, params: dict | None = None, timeout: float = 15) -> str:
+        params = {k: v for k, v in (params or {}).items() if v not in (None, "", False)}
+        try:
+            with httpx.Client(trust_env=False, timeout=timeout) as http:
+                r = http.get(self.url + path, params=params, headers=self.headers)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise SpiderError("DAEMON_NOT_RUNNING", f"cannot connect to spider at {self.url}", "run `spider start`") from e
+        if r.status_code >= 400:
+            self._raise(r)
+        return r.text
 
     def get(self, path: str, **kw) -> Any:
         return self.request("GET", path, **kw)
@@ -93,5 +114,4 @@ class Client:
                             yield event, json.loads(line[5:].strip())
                             event = "message"
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            raise SpiderError("DAEMON_NOT_RUNNING", f"cannot connect to spider at {self.url}",
-                              "run `spider start`") from e
+            raise SpiderError("DAEMON_NOT_RUNNING", f"cannot connect to spider at {self.url}", "run `spider start`") from e

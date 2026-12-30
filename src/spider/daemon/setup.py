@@ -1,9 +1,9 @@
-"""Out-of-the-box setup helpers: LAN IP, QR code, macOS sysproxy/cert, ADB, and read-only phone cert portal."""
+"""Out-of-the-box setup helpers: LAN IP, QR code, macOS/Windows sysproxy & cert, ADB, and phone cert portal."""
 
 from __future__ import annotations
 
 import io
-import re
+import os
 import shutil
 import socket
 import subprocess
@@ -17,7 +17,7 @@ from starlette.responses import FileResponse, HTMLResponse, Response
 from starlette.routing import Route
 
 from .. import config
-from ..sysproxy.macos import _services, set_proxy
+from ..sysproxy import get_proxy_status, set_proxy
 
 
 def detect_lan_ip() -> str:
@@ -36,48 +36,45 @@ def detect_lan_ip() -> str:
 
 
 def sysproxy_status(expected_port: int | None = None) -> dict[str, Any]:
-    if sys.platform != "darwin" or not shutil.which("networksetup"):
-        return {"supported": False, "enabled": False, "services": []}
-    enabled_services: list[str] = []
-    for svc in _services():
-        try:
-            out = subprocess.run(
-                ["networksetup", "-getwebproxy", svc], capture_output=True, text=True, check=False
-            ).stdout
-        except OSError:
-            continue
-        is_on = "Enabled: Yes" in out
-        if not is_on:
-            continue
-        if expected_port is not None:
-            m = re.search(r"Port:\s*(\d+)", out)
-            if m and int(m.group(1)) == expected_port:
-                enabled_services.append(svc)
-        else:
-            enabled_services.append(svc)
-    return {"supported": True, "enabled": bool(enabled_services), "services": enabled_services}
+    return get_proxy_status(expected_port=expected_port)
 
 
 def toggle_sysproxy(enabled: bool, host: str = "127.0.0.1", port: int = config.DEFAULT_PROXY_PORT) -> dict[str, Any]:
     return set_proxy(enabled, host=host, port=port)
 
 
-def install_macos_cert() -> dict[str, Any]:
+def install_cert(*, _platform: str | None = None, _run=subprocess.run) -> dict[str, Any]:
+    """Install and trust Spider's root CA certificate on macOS (login keychain) or Windows (CurrentUser Root)."""
     src = config.ca_cert_path()
     if not src.exists():
         raise RuntimeError("CA certificate not generated yet")
-    if sys.platform != "darwin":
-        raise RuntimeError("Automatic cert install is only supported on macOS")
-    keychain = str(Path.home() / "Library/Keychains/login.keychain-db")
-    res = subprocess.run(
-        ["security", "add-trusted-cert", "-r", "trustRoot", "-k", keychain, str(src)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr.strip() or "security add-trusted-cert failed")
-    return {"installed": True, "cert": str(src)}
+    plat = _platform or sys.platform
+    if plat == "darwin":
+        keychain = str(Path.home() / "Library/Keychains/login.keychain-db")
+        res = _run(
+            ["security", "add-trusted-cert", "-r", "trustRoot", "-k", keychain, str(src)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or "").strip() or "security add-trusted-cert failed")
+        return {"installed": True, "platform": "darwin", "cert": str(src), "store": keychain}
+    if plat == "win32":
+        res = _run(
+            ["certutil", "-user", "-addstore", "Root", str(src)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "").strip() or "certutil -addstore failed")
+        return {"installed": True, "platform": "win32", "cert": str(src), "store": "CurrentUser\\Root"}
+    raise RuntimeError(f"Automatic cert install is only supported on macOS and Windows (import {src} manually)")
+
+
+def install_macos_cert() -> dict[str, Any]:
+    return install_cert()
 
 
 def adb_devices() -> list[dict[str, str]]:
@@ -89,7 +86,7 @@ def adb_devices() -> list[dict[str, str]]:
     devices: list[dict[str, str]] = []
     for line in res.stdout.splitlines()[1:]:
         line = line.strip()
-        if not line or "\t" not in line and " device " not in line:
+        if not line or ("\t" not in line and " device " not in line):
             continue
         parts = line.split()
         if len(parts) < 2 or parts[1] != "device":
@@ -171,6 +168,141 @@ def adb_reverse_proxy(serial: str, port: int, enabled: bool) -> dict[str, Any]:
             timeout=10,
         )
     return {"serial": serial, "enabled": enabled, "proxy": f"127.0.0.1:{port}" if enabled else None}
+
+
+def stat_local_path(raw_path: str) -> dict[str, Any]:
+    """Inspect whether a local filesystem path exists as a file or directory."""
+    s = (raw_path or "").strip()
+    if not s:
+        return {"exists": False, "is_file": False, "is_dir": False, "size": None, "path": ""}
+    p = Path(s).expanduser()
+    try:
+        exists = p.exists()
+        is_file = p.is_file() if exists else False
+        is_dir = p.is_dir() if exists else False
+        size = p.stat().st_size if is_file else None
+        resolved = str(p.resolve()) if exists else str(p)
+        return {"exists": exists, "is_file": is_file, "is_dir": is_dir, "size": size, "path": resolved}
+    except OSError:
+        return {"exists": False, "is_file": False, "is_dir": False, "size": None, "path": str(p)}
+
+
+def _resolve_initial_dir(initial_path: str | None) -> str:
+    if not initial_path:
+        return ""
+    try:
+        p = Path(initial_path).expanduser()
+        if p.is_dir():
+            return str(p.resolve())
+        if p.parent.is_dir():
+            return str(p.parent.resolve())
+    except OSError:
+        pass
+    return ""
+
+
+def pick_local_path(
+    kind: str = "file",
+    *,
+    initial_path: str | None = None,
+    prompt: str | None = None,
+    _platform: str | None = None,
+    _run=subprocess.run,
+) -> dict[str, Any]:
+    """Open the OS native file or folder picker and return the selected absolute path."""
+    if kind not in ("file", "dir"):
+        raise ValueError("kind must be 'file' or 'dir'")
+    plat = _platform or sys.platform
+    init_dir = _resolve_initial_dir(initial_path)
+    title = prompt or ("Select Folder for Map Local" if kind == "dir" else "Select File for Map Local")
+
+    if plat == "darwin":
+        verb = "choose folder" if kind == "dir" else "choose file"
+        script = (
+            "on run argv\n"
+            "  set promptText to item 1 of argv\n"
+            "  set defaultDir to item 2 of argv\n"
+            "  activate\n"
+            '  if defaultDir is not "" then\n'
+            f"    return POSIX path of ({verb} with prompt promptText default location (POSIX file defaultDir))\n"
+            "  else\n"
+            f"    return POSIX path of ({verb} with prompt promptText)\n"
+            "  end if\n"
+            "end run"
+        )
+        res = _run(
+            ["osascript", "-e", script, title, init_dir],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        if res.returncode != 0:
+            err_txt = (res.stderr or "").strip()
+            if "-128" in err_txt or "cancel" in err_txt.lower():
+                return {"canceled": True, "path": None}
+            raise RuntimeError(err_txt or "macOS file picker failed")
+        picked = (res.stdout or "").strip()
+        if len(picked) > 1:
+            picked = picked.rstrip("/")
+        if not picked:
+            return {"canceled": True, "path": None}
+        info = stat_local_path(picked)
+        return {"canceled": False, **info}
+
+    if plat == "win32":
+        env = dict(os.environ)
+        env["SPIDER_PICK_TITLE"] = title
+        env["SPIDER_PICK_DIR"] = init_dir
+        if kind == "dir":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$d.Description = $env:SPIDER_PICK_TITLE; "
+                "if ($env:SPIDER_PICK_DIR) { $d.SelectedPath = $env:SPIDER_PICK_DIR }; "
+                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }"
+            )
+        else:
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+                "$d.Title = $env:SPIDER_PICK_TITLE; "
+                "if ($env:SPIDER_PICK_DIR) { $d.InitialDirectory = $env:SPIDER_PICK_DIR }; "
+                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }"
+            )
+        res = _run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=300,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or "").strip() or "Windows file picker failed")
+        picked = (res.stdout or "").strip()
+        if not picked:
+            return {"canceled": True, "path": None}
+        info = stat_local_path(picked)
+        return {"canceled": False, **info}
+
+    # Linux fallback (zenity / kdialog)
+    if shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", f"--title={title}"]
+        if kind == "dir":
+            cmd.append("--directory")
+        if init_dir:
+            cmd.append(f"--filename={init_dir.rstrip('/')}/")
+        res = _run(cmd, capture_output=True, text=True, check=False, timeout=300)
+        if res.returncode != 0:
+            return {"canceled": True, "path": None}
+        picked = (res.stdout or "").strip()
+        if not picked:
+            return {"canceled": True, "path": None}
+        info = stat_local_path(picked)
+        return {"canceled": False, **info}
+
+    raise RuntimeError(f"Native file picker is not supported on platform {plat!r}")
 
 
 def make_qr_svg(data: str) -> str:

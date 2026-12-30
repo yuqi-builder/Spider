@@ -3,154 +3,202 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Spider — Network Proxy & Mock Console</title>
+  <title>Spider — Network Proxy &amp; Mock Console</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">🕷️</span>
-      <span class="brand-name">Spider</span>
-      <span id="sse-dot" class="dot" title="SSE stream status"></span>
-    </div>
-
-    <nav class="tabs">
-      <button class="tab active" data-tab="flows">
-        Flows <span id="tab-flows-count" class="pill">0</span>
-      </button>
-      <button class="tab" data-tab="rules">
-        Mock Rules <span id="tab-rules-count" class="pill pill-accent">0</span>
-      </button>
-    </nav>
-
-    <div class="status-meta">
-      <button id="btn-sysproxy" class="chip" title="Toggle macOS system HTTP/HTTPS proxy">
-        SysProxy: <strong id="sysproxy-label">OFF</strong>
-      </button>
-      <button id="btn-lan" class="chip" title="Allow phones on LAN to connect (0.0.0.0 vs 127.0.0.1)">
-        LAN: <strong id="lan-label">OFF</strong>
-      </button>
-      <button id="btn-copy-proxy" class="chip" title="Click to copy proxy address">
-        Proxy: <code id="proxy-addr">127.0.0.1:8888</code>
-      </button>
-      <button id="btn-cert-guide" class="btn btn-primary btn-sm">📱 Connect Phone</button>
-    </div>
-  </header>
-
-  <main class="main">
-    <!-- ==================== FLOWS VIEW ==================== -->
-    <section id="view-flows" class="view active">
-      <div class="toolbar">
-        <div class="seg" role="group" aria-label="View mode">
-          <button id="btn-mode-tree" class="seg-btn active" title="Group by host &amp; path (like Charles Structure)">Structure</button>
-          <button id="btn-mode-list" class="seg-btn" title="Chronological list (like Charles Sequence)">Sequence</button>
-        </div>
-        <div id="tree-controls" class="row-gap">
-          <button id="btn-expand-all" class="btn btn-ghost btn-sm" title="Expand all folders">Expand</button>
-          <button id="btn-collapse-all" class="btn btn-ghost btn-sm" title="Collapse all folders">Collapse</button>
-        </div>
-        <input id="f-q" type="search" class="input grow" placeholder="Filter URL / host / path..." />
-        <select id="f-method" class="select">
-          <option value="">All Methods</option>
-          <option>GET</option>
-          <option>POST</option>
-          <option>PUT</option>
-          <option>PATCH</option>
-          <option>DELETE</option>
-          <option>OPTIONS</option>
-        </select>
-        <select id="f-status" class="select">
-          <option value="">All Status</option>
-          <option value="2xx">2xx</option>
-          <option value="3xx">3xx</option>
-          <option value="4xx">4xx</option>
-          <option value="5xx">5xx</option>
-          <option value="error">Error</option>
-        </select>
-        <label class="toggle-inline">
-          <input id="f-mocked" type="checkbox" />
-          <span>Mocked only</span>
-        </label>
-        <button id="btn-pause" class="btn btn-ghost btn-sm">Pause</button>
-        <button id="btn-clear-flows" class="btn btn-danger-ghost btn-sm">Clear Flows</button>
-      </div>
-
-      <div class="split">
-        <div class="pane pane-list">
-          <div id="flows-tree" class="tree"></div>
-          <table id="flows-table" class="tbl hidden">
-            <thead>
-              <tr>
-                <th style="width:54px">ID</th>
-                <th style="width:66px">Method</th>
-                <th style="width:62px">Status</th>
-                <th>URL</th>
-                <th style="width:74px">Mock</th>
-                <th style="width:68px" class="num">Time</th>
-                <th style="width:68px" class="num">Size</th>
-              </tr>
-            </thead>
-            <tbody id="flows-tbody"></tbody>
-          </table>
-          <div id="flows-empty" class="empty-state hidden">
-            No flows captured yet. Send HTTP/HTTPS traffic through <code id="empty-proxy">127.0.0.1:8888</code>.
+  <div class="app-shell">
+    <!-- ==================== LEFT SIDEBAR (Full-height request tree) ==================== -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="menu-wrap">
+          <button id="btn-spider-menu" class="brand-btn" title="Proxy controls, Phone setup, Settings &amp; Theme">
+            <span class="brand-mark">S</span>
+            <span class="brand-name">Spider</span>
+            <span id="sse-dot" class="sse-dot" title="Live stream status"></span>
+            <span class="brand-caret">▾</span>
+          </button>
+          <!-- Global Controls Popover (zero vertical space taken from request tree) -->
+          <div id="spider-menu" class="popover-menu spider-popover hidden">
+            <div class="pop-header">
+              <span class="muted" style="font-size:12px">Proxy</span>
+              <button id="btn-copy-proxy" class="pop-addr mono" title="Click to copy">
+                <span id="proxy-addr">127.0.0.1:8888</span>
+              </button>
+            </div>
+            <div class="menu-sep"></div>
+            <button id="btn-recording" class="menu-item menu-toggle">
+              <span>Recording</span>
+              <span id="recording-label" class="menu-state on">ON</span>
+            </button>
+            <button id="btn-lan" class="menu-item menu-toggle">
+              <span>LAN Access (Phone)</span>
+              <span id="lan-label" class="menu-state">OFF</span>
+            </button>
+            <button id="btn-sysproxy" class="menu-item menu-toggle">
+              <span>System Proxy</span>
+              <span id="sysproxy-label" class="menu-state">OFF</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button id="btn-cert-guide" class="menu-item">Connect Phone &amp; CA Cert...</button>
+            <button id="btn-settings" class="menu-item">Settings...</button>
+            <button id="btn-theme" class="menu-item menu-toggle">
+              <span>Appearance</span>
+              <span id="theme-label" class="menu-state">Light</span>
+            </button>
           </div>
         </div>
 
-        <aside id="flow-detail" class="pane pane-detail">
-          <div class="empty-state">Select a flow to inspect request, response, or create a mock rule.</div>
-        </aside>
-      </div>
-    </section>
-
-    <!-- ==================== RULES VIEW ==================== -->
-    <section id="view-rules" class="view">
-      <div class="toolbar">
-        <button id="btn-new-rule" class="btn btn-primary btn-sm">+ New Mock Rule</button>
-        <input id="r-group" type="search" class="input" style="width:170px" placeholder="Filter group..." />
-        <select id="r-status" class="select">
-          <option value="">All Status</option>
-          <option value="active">Active</option>
-          <option value="disabled">Disabled</option>
-          <option value="exhausted">Exhausted</option>
-          <option value="expired">Expired</option>
-        </select>
-        <div id="r-bulk-bar" class="row-gap hidden">
-          <span id="r-sel-count" class="muted" style="font-size:12px"></span>
-          <button id="btn-bulk-enable" class="btn btn-ghost btn-sm">Enable</button>
-          <button id="btn-bulk-disable" class="btn btn-ghost btn-sm">Disable</button>
-          <button id="btn-bulk-del" class="btn btn-danger btn-sm">Delete Selected</button>
-        </div>
-        <div class="spacer"></div>
-        <button id="btn-disable-all" class="btn btn-ghost btn-sm">Disable All</button>
-        <button id="btn-clear-rules" class="btn btn-danger-ghost btn-sm">Clear</button>
-      </div>
-
-      <div class="pane-full">
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th style="width:34px"><input id="r-select-all" type="checkbox" title="Select all" /></th>
-              <th style="width:52px">ID</th>
-              <th style="width:105px">Group</th>
-              <th style="width:82px">Status</th>
-              <th style="width:60px">Source</th>
-              <th style="width:42px">Pri</th>
-              <th>Match</th>
-              <th>Action</th>
-              <th style="width:70px">Hits</th>
-              <th style="width:60px">TTL</th>
-              <th style="width:236px">Controls</th>
-            </tr>
-          </thead>
-          <tbody id="rules-tbody"></tbody>
-        </table>
-        <div id="rules-empty" class="empty-state hidden">
-          No mock rules configured. Create one here or via <code>spider mock add</code> / MCP.
+        <div class="sidebar-top-actions">
+          <button id="btn-clear-flows" class="icon-tool" title="Clear captured flows">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4h8v2m-9 4v8m4-8v8m4-8v8M5 6l1 14h12l1-14"/></svg>
+          </button>
+          <button id="btn-collapse-sidebar" class="icon-tool" title="Collapse sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
         </div>
       </div>
-    </section>
-  </main>
+
+      <!-- Primary Nav -->
+      <nav class="side-nav">
+        <button class="nav-btn active" data-tab="flows">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>Requests</span>
+          <span id="tab-flows-count" class="nav-pill">0</span>
+        </button>
+        <button class="nav-btn" data-tab="rules">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          <span>Mock Rules</span>
+          <span id="tab-rules-count" class="nav-pill nav-pill-green">0</span>
+        </button>
+      </nav>
+
+      <!-- Search + View Mode -->
+      <div class="side-search-wrap">
+        <div class="search-row">
+          <div class="search-box">
+            <svg class="search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="f-q" type="search" class="search-input" placeholder="Search requests..." />
+          </div>
+          <div class="seg" role="group" aria-label="View mode">
+            <button id="btn-mode-tree" class="seg-btn active" title="Structure Tree">Tree</button>
+            <button id="btn-mode-list" class="seg-btn" title="Sequence List">Seq</button>
+          </div>
+          <div class="menu-wrap">
+            <button id="btn-list-more" class="icon-tool sm" title="More actions">⋯</button>
+            <div id="list-more-menu" class="popover-menu hidden">
+              <button id="btn-expand-all" class="menu-item">Expand All Folders</button>
+              <button id="btn-collapse-all" class="menu-item">Collapse All Folders</button>
+              <div class="menu-sep"></div>
+              <button id="btn-export-har" class="menu-item">Export HAR</button>
+              <button id="btn-import-har" class="menu-item">Import HAR</button>
+            </div>
+          </div>
+          <input id="file-import-har" type="file" accept=".har,.json" class="hidden" />
+        </div>
+      </div>
+
+      <!-- Request Tree / Sequence Scroll Area (Full remaining height!) -->
+      <div class="side-list-scroll">
+        <div id="flows-tree" class="tree"></div>
+        <div id="flows-seq" class="seq-list hidden"></div>
+        <div id="flows-more" class="load-more hidden">
+          <button id="btn-load-more" class="btn btn-ghost btn-sm">Load More</button>
+        </div>
+        <div id="flows-empty" class="side-empty hidden">
+          No requests captured yet.
+        </div>
+      </div>
+    </aside>
+
+    <!-- Draggable Splitter -->
+    <div id="split-resizer" class="resizer" title="Drag to resize sidebar"></div>
+
+    <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
+    <main class="workspace">
+      <button id="btn-expand-sidebar" class="reopen-sidebar-btn hidden" title="Open sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+
+      <!-- ==================== FLOW DETAIL VIEW ==================== -->
+      <section id="view-flows" class="view active">
+        <div id="flow-detail" class="detail-shell"></div>
+      </section>
+
+      <!-- ==================== MOCK RULES VIEW ==================== -->
+      <section id="view-rules" class="view">
+        <header class="ws-header">
+          <div class="ws-header-left">
+            <h1 class="ws-title">Mock Rules</h1>
+            <p id="rules-subtitle" class="ws-sub">CLI, MCP, and Web rules sync in real time</p>
+          </div>
+          <div class="ws-header-actions">
+            <button id="btn-import-yaml" class="btn btn-outline btn-sm">Import YAML</button>
+            <input id="file-import-yaml" type="file" accept=".yaml,.yml" class="hidden" />
+            <button id="btn-export-yaml" class="btn btn-outline btn-sm">Export YAML</button>
+            <button id="btn-new-rule" class="btn btn-solid btn-sm">+ New Rule</button>
+          </div>
+        </header>
+
+        <div class="rules-body">
+          <div class="rules-toolbar">
+            <div class="seg seg-lg" id="r-status-pills">
+              <button class="seg-btn active" data-rstatus="">All</button>
+              <button class="seg-btn" data-rstatus="active">Active</button>
+              <button class="seg-btn" data-rstatus="disabled">Disabled</button>
+              <button class="seg-btn" data-rstatus="exhausted">Exhausted</button>
+              <button class="seg-btn" data-rstatus="expired">Expired</button>
+            </div>
+
+            <div id="r-bulk-bar" class="row-gap hidden">
+              <span id="r-sel-count" class="muted" style="font-size:12.5px"></span>
+              <button id="btn-bulk-enable" class="btn btn-outline btn-sm">Enable</button>
+              <button id="btn-bulk-disable" class="btn btn-outline btn-sm">Disable</button>
+              <button id="btn-bulk-del" class="btn btn-danger-outline btn-sm">Delete</button>
+            </div>
+
+            <div class="spacer"></div>
+            <input id="r-group" type="search" class="input" style="width:170px" placeholder="Filter by group..." />
+            <button id="btn-disable-all" class="btn btn-outline btn-sm">Disable All</button>
+            <button id="btn-clear-rules" class="btn btn-danger-outline btn-sm">Clear</button>
+          </div>
+
+          <div class="card table-card">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th style="width:32px"><input id="r-select-all" type="checkbox" title="Select all" /></th>
+                  <th style="width:46px">ID</th>
+                  <th>Rule &amp; Match</th>
+                  <th style="width:110px">Group / Src</th>
+                  <th style="width:155px">Action</th>
+                  <th style="width:86px">Hits / TTL</th>
+                  <th style="width:186px;text-align:right">Controls</th>
+                </tr>
+              </thead>
+              <tbody id="rules-tbody"></tbody>
+            </table>
+            <div id="rules-empty" class="empty-inline hidden">
+              No mock rules yet. Click <strong>+ New Rule</strong>, import YAML, or add via CLI / MCP.
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== FLOW RIGHT-CLICK CONTEXT MENU ==================== -->
+  <div id="flow-ctx-menu" class="context-menu hidden" role="menu">
+    <button class="menu-item" data-ctx="mock">Mock This Request</button>
+    <button class="menu-item" data-ctx="map-local">Map Local...</button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-ctx="replay">Replay</button>
+    <button class="menu-item" data-ctx="edit-replay">Edit &amp; Replay...</button>
+    <button class="menu-item" data-ctx="curl">Copy as cURL</button>
+    <button class="menu-item" data-ctx="diff">Diff with...</button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-ctx="copy-url">Copy URL</button>
+  </div>
 
   <!-- ==================== RULE EDITOR MODAL ==================== -->
   <div id="rule-modal" class="modal hidden">
@@ -162,31 +210,33 @@
       </div>
       <form id="rule-form" class="modal-body">
         <input type="hidden" id="rf-id" />
-        <div class="grid-2">
-          <div class="grid-2">
-            <label class="field">
-              <span>Name (optional)</span>
-              <input id="rf-name" class="input" placeholder="e.g. case-1-vip" />
-            </label>
-            <label class="field">
-              <span>Group (optional)</span>
-              <input id="rf-group" class="input" placeholder="e.g. exitRecommend" />
-            </label>
-          </div>
-          <div class="grid-3">
-            <label class="field">
-              <span>Priority</span>
-              <input id="rf-priority" type="number" class="input" value="0" />
-            </label>
-            <label class="field">
-              <span>Max Hits</span>
-              <input id="rf-times" type="number" min="1" class="input" placeholder="∞" />
-            </label>
-            <label class="field">
-              <span>TTL</span>
-              <input id="rf-ttl" class="input" value="30m" placeholder="30m / 0" />
-            </label>
-          </div>
+        <div class="grid-3">
+          <label class="field">
+            <span>Name (optional)</span>
+            <input id="rf-name" class="input" placeholder="e.g. case-1-vip" />
+          </label>
+          <label class="field">
+            <span>Group (optional)</span>
+            <input id="rf-group" class="input" placeholder="e.g. userProfile" />
+          </label>
+          <label class="field">
+            <span>Session (blank = global)</span>
+            <input id="rf-session" class="input" placeholder="e.g. agent-a" />
+          </label>
+        </div>
+        <div class="grid-3" style="margin-top:8px">
+          <label class="field">
+            <span>Priority</span>
+            <input id="rf-priority" type="number" class="input" value="0" />
+          </label>
+          <label class="field">
+            <span>Max Hits</span>
+            <input id="rf-times" type="number" min="1" class="input" placeholder="∞" />
+          </label>
+          <label class="field">
+            <span>TTL</span>
+            <input id="rf-ttl" class="input" value="30m" placeholder="30m / 0" />
+          </label>
         </div>
 
         <fieldset class="fieldset">
@@ -200,16 +250,26 @@
               <option>PATCH</option>
               <option>DELETE</option>
             </select>
-            <input id="rf-url" class="input grow" required placeholder="*://api.example.com/v1/user/* or /api/v1/user/*" />
+            <input id="rf-url" class="input grow" required placeholder="*://api.example.com/v1/user/* or re:^https://.*/user/\d+$" />
           </div>
           <div class="grid-2" style="margin-top:8px">
             <label class="field">
-              <span>Match Query (JSON, optional)</span>
+              <span>Match Query (JSON)</span>
               <input id="rf-mquery" class="input mono" placeholder='{"page": "1"}' />
             </label>
             <label class="field">
-              <span>Match Headers (JSON, optional)</span>
+              <span>Match Headers (JSON)</span>
               <input id="rf-mheader" class="input mono" placeholder='{"X-Env": "test"}' />
+            </label>
+          </div>
+          <div class="grid-2" style="margin-top:8px">
+            <label class="field">
+              <span>Match Body Contains / Glob / re:</span>
+              <input id="rf-mbody" class="input mono" placeholder="GetUser or re:order_\d+" />
+            </label>
+            <label class="field">
+              <span>Match Body JSON Fields (JSON)</span>
+              <input id="rf-mbody-json" class="input mono" placeholder='{".operationName": "GetUser"}' />
             </label>
           </div>
         </fieldset>
@@ -217,15 +277,19 @@
         <fieldset class="fieldset">
           <legend>Action</legend>
           <div class="row-gap">
-            <select id="rf-type" class="select" style="width:150px">
+            <select id="rf-type" class="select" style="width:172px">
               <option value="replace">Replace Response</option>
               <option value="patch">Patch Real JSON</option>
               <option value="error">Return Error</option>
               <option value="fault">Network Fault</option>
+              <option value="rewrite">Rewrite Request</option>
+              <option value="map_remote">Map Remote (Forward)</option>
+              <option value="map_local">Map Local (File / Dir)</option>
+              <option value="ws_mock">WebSocket Frame Mock</option>
             </select>
             <label class="field inline-field" id="wrap-status">
               <span>Status</span>
-              <input id="rf-status" type="number" class="input" value="200" style="width:84px" />
+              <input id="rf-status" type="number" class="input" placeholder="keep" style="width:84px" />
             </label>
             <label class="field inline-field" id="wrap-fault" style="display:none">
               <span>Kind</span>
@@ -235,7 +299,7 @@
                 <option value="reset">reset</option>
               </select>
             </label>
-            <label class="field inline-field">
+            <label class="field inline-field" id="wrap-delay">
               <span>Delay (ms)</span>
               <input id="rf-delay" type="number" min="0" class="input" placeholder="0" style="width:92px" />
             </label>
@@ -249,9 +313,12 @@
             <label class="field" style="margin-top:8px">
               <div class="field-head">
                 <span>Response Body</span>
-                <button type="button" id="btn-fmt-json" class="link-btn">Format JSON</button>
+                <div class="field-actions">
+                  <button type="button" class="link-btn" data-load-file="#rf-body" data-auto-ct="#rf-headers">Load File...</button>
+                  <button type="button" class="link-btn" data-fmt-json="#rf-body">Format JSON</button>
+                </div>
               </div>
-              <textarea id="rf-body" class="textarea mono" rows="8" placeholder='{"code": 0, "data": {}}'></textarea>
+              <textarea id="rf-body" class="textarea mono" rows="7" placeholder='{"code": 0, "data": {}}'></textarea>
             </label>
           </div>
 
@@ -261,18 +328,262 @@
               <textarea id="rf-ops" class="textarea mono" rows="4" placeholder=".data.vip = true&#10;del(.data.ads)"></textarea>
             </label>
             <label class="field" style="margin-top:8px">
-              <span>JSON Merge Patch (optional JSON object)</span>
+              <div class="field-head">
+                <span>JSON Merge Patch (optional JSON object)</span>
+                <div class="field-actions">
+                  <button type="button" class="link-btn" data-load-file="#rf-merge">Load File...</button>
+                  <button type="button" class="link-btn" data-fmt-json="#rf-merge">Format JSON</button>
+                </div>
+              </div>
               <textarea id="rf-merge" class="textarea mono" rows="3" placeholder='{"data": {"vip": true}}'></textarea>
+            </label>
+          </div>
+
+          <div id="pane-rewrite" style="margin-top:10px;display:none">
+            <div class="grid-2">
+              <label class="field">
+                <span>Set Request Headers (JSON)</span>
+                <input id="rf-req-headers" class="input mono" placeholder='{"X-Canary": "1"}' />
+              </label>
+              <label class="field">
+                <span>Delete Request Headers (comma-sep)</span>
+                <input id="rf-del-req-headers" class="input mono" placeholder="X-Old-Token" />
+              </label>
+            </div>
+            <div class="grid-2" style="margin-top:8px">
+              <label class="field">
+                <span>Set Query Params (JSON)</span>
+                <input id="rf-req-query" class="input mono" placeholder='{"env": "staging"}' />
+              </label>
+              <label class="field">
+                <span>Request JSON Patch Ops (one/line)</span>
+                <textarea id="rf-req-ops" class="textarea mono" rows="2" placeholder=".debug = true"></textarea>
+              </label>
+            </div>
+          </div>
+
+          <div id="pane-map" style="margin-top:10px;display:none">
+            <label class="field">
+              <span>Target Upstream URL</span>
+              <input id="rf-map-target" class="input mono" placeholder="http://127.0.0.1:3000" />
+            </label>
+            <div class="grid-2" style="margin-top:8px">
+              <label class="field">
+                <span>Strip Path Prefix (optional)</span>
+                <input id="rf-map-strip" class="input mono" placeholder="/v1" />
+              </label>
+              <label class="toggle-inline" style="margin-top:18px">
+                <input id="rf-map-preserve-host" type="checkbox" />
+                <span>Preserve original Host header</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="pane-map-local" style="margin-top:10px;display:none">
+            <div class="field">
+              <span>Local File or Directory</span>
+              <div class="row-gap">
+                <input id="rf-local-path" class="input mono grow" placeholder="Click Choose File / Folder, or paste path..." />
+                <button type="button" id="btn-pick-local-file" class="btn btn-outline btn-sm">Choose File...</button>
+                <button type="button" id="btn-pick-local-dir" class="btn btn-outline btn-sm">Choose Folder...</button>
+              </div>
+              <div id="rf-local-stat" class="path-stat hidden"></div>
+            </div>
+            <div id="rf-local-dir-opts" class="grid-2" style="margin-top:8px">
+              <label class="field">
+                <span>Strip Path Prefix (optional, for dir)</span>
+                <input id="rf-local-strip" class="input mono" placeholder="/static" />
+              </label>
+              <label class="toggle-inline" style="margin-top:18px">
+                <input id="rf-local-fallback" type="checkbox" />
+                <span>Fallback to remote if file not found</span>
+              </label>
+            </div>
+            <label class="field" style="margin-top:8px">
+              <span>Response Headers (JSON, optional)</span>
+              <input id="rf-local-headers" class="input mono" placeholder='{"Access-Control-Allow-Origin": "*"}' />
+            </label>
+          </div>
+
+          <div id="pane-ws" style="margin-top:10px;display:none">
+            <div class="grid-3">
+              <label class="field">
+                <span>WS Mode</span>
+                <select id="rf-ws-mode" class="select">
+                  <option value="replace">replace</option>
+                  <option value="patch">patch</option>
+                  <option value="drop">drop</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>WS Direction</span>
+                <select id="rf-ws-dir" class="select">
+                  <option value="*">* (Both)</option>
+                  <option value="server">server</option>
+                  <option value="client">client</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>WS Match Contains</span>
+                <input id="rf-ws-contains" class="input mono" placeholder="ping" />
+              </label>
+            </div>
+            <label class="field" style="margin-top:8px">
+              <div class="field-head">
+                <span>WS Replacement Body or Patch Ops (one/line for patch)</span>
+                <div class="field-actions">
+                  <button type="button" class="link-btn" data-load-file="#rf-ws-payload">Load File...</button>
+                  <button type="button" class="link-btn" data-fmt-json="#rf-ws-payload">Format JSON</button>
+                </div>
+              </div>
+              <textarea id="rf-ws-payload" class="textarea mono" rows="4" placeholder='{"type": "pong"}'></textarea>
             </label>
           </div>
         </fieldset>
 
         <div id="rf-error" class="form-error hidden"></div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close="rule-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Rule</button>
+          <button type="button" class="btn btn-outline" data-close="rule-modal">Cancel</button>
+          <button type="submit" class="btn btn-solid">Save Rule</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="settings-modal"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Settings</h3>
+        <button class="icon-btn" data-close="settings-modal">&times;</button>
+      </div>
+      <form id="settings-form" class="modal-body">
+        <div class="grid-2">
+          <label class="field">
+            <span>SSL Pass-through Hosts (one per line, bypass MITM)</span>
+            <textarea id="sf-ssl" class="textarea mono" rows="3" placeholder="*.apple.com&#10;*.icloud.com"></textarea>
+          </label>
+          <label class="field">
+            <span>Include Hosts / Focus (blank = record all)</span>
+            <textarea id="sf-inc" class="textarea mono" rows="3" placeholder="api.myapp.com&#10;*.staging.local"></textarea>
+          </label>
+        </div>
+        <div class="grid-2" style="margin-top:10px">
+          <label class="field">
+            <span>Exclude Hosts (one per line)</span>
+            <textarea id="sf-exch" class="textarea mono" rows="3" placeholder="*.google-analytics.com"></textarea>
+          </label>
+          <label class="field">
+            <span>Exclude Paths (one per line)</span>
+            <textarea id="sf-excp" class="textarea mono" rows="3" placeholder="/health&#10;/metrics"></textarea>
+          </label>
+        </div>
+        <div class="grid-3" style="margin-top:10px">
+          <label class="field">
+            <span>Max Stored Flows (0 = ∞)</span>
+            <input id="sf-max" type="number" min="0" class="input" value="5000" />
+          </label>
+          <label class="field">
+            <span>Default Active Session</span>
+            <input id="sf-session" class="input mono" value="default" />
+          </label>
+          <div style="display:flex;flex-direction:column;gap:8px;justify-content:center;padding-top:14px">
+            <label class="toggle-inline">
+              <input id="sf-static" type="checkbox" />
+              <span>Exclude static assets</span>
+            </label>
+            <label class="toggle-inline">
+              <input id="sf-redact" type="checkbox" />
+              <span>Auto-redact secrets (API/MCP)</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close="settings-modal">Cancel</button>
+          <button type="submit" class="btn btn-solid">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== REPLAY MODAL ==================== -->
+  <div id="replay-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="replay-modal"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="replay-modal-title">Edit &amp; Replay</h3>
+        <button class="icon-btn" data-close="replay-modal">&times;</button>
+      </div>
+      <form id="replay-form" class="modal-body">
+        <input type="hidden" id="rp-id" />
+        <div class="row-gap">
+          <select id="rp-method" class="select" style="width:104px">
+            <option>GET</option>
+            <option>POST</option>
+            <option>PUT</option>
+            <option>PATCH</option>
+            <option>DELETE</option>
+            <option>OPTIONS</option>
+          </select>
+          <input id="rp-url" class="input grow mono" required />
+        </div>
+        <label class="field" style="margin-top:10px">
+          <div class="field-head">
+            <span>Headers (JSON object)</span>
+            <button type="button" class="link-btn" data-fmt-json="#rp-headers">Format JSON</button>
+          </div>
+          <textarea id="rp-headers" class="textarea mono" rows="5"></textarea>
+        </label>
+        <label class="field" style="margin-top:10px">
+          <div class="field-head">
+            <span>Request Body</span>
+            <div class="field-actions">
+              <button type="button" class="link-btn" data-load-file="#rp-body">Load File...</button>
+              <button type="button" class="link-btn" data-fmt-json="#rp-body">Format JSON</button>
+            </div>
+          </div>
+          <textarea id="rp-body" class="textarea mono" rows="7"></textarea>
+        </label>
+        <div id="rp-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close="replay-modal">Cancel</button>
+          <button type="submit" class="btn btn-solid">Send Replay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== DIFF MODAL ==================== -->
+  <div id="diff-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="diff-modal"></div>
+    <div class="modal-card" style="width:780px">
+      <div class="modal-header">
+        <h3>Flow Diff</h3>
+        <button class="icon-btn" data-close="diff-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-gap" style="margin-bottom:12px">
+          <span class="muted">Flow A:</span>
+          <input id="diff-a" class="input mono" style="width:88px" />
+          <span class="muted">vs Flow B:</span>
+          <select id="diff-b-select" class="select grow"></select>
+          <button id="btn-run-diff" class="btn btn-solid btn-sm">Compare</button>
+        </div>
+        <div id="diff-output" class="diff-output"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== RULE HITS MODAL ==================== -->
+  <div id="hits-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="hits-modal"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="hits-modal-title">Rule Hits</h3>
+        <button class="icon-btn" data-close="hits-modal">&times;</button>
+      </div>
+      <div id="hits-modal-body" class="modal-body"></div>
     </div>
   </div>
 
@@ -281,40 +592,41 @@
     <div class="modal-backdrop" data-close="cert-modal"></div>
     <div class="modal-card">
       <div class="modal-header">
-        <h3>📱 Connect Phone &amp; CA Certificate Setup</h3>
+        <h3>Connect Phone &amp; CA Certificate</h3>
         <button class="icon-btn" data-close="cert-modal">&times;</button>
       </div>
       <div class="modal-body">
         <div class="setup-grid">
           <div class="qr-box">
             <img id="setup-qr-img" src="" alt="Scan to download Spider CA cert" class="qr-img" />
-            <div class="muted" style="font-size:11.5px;text-align:center;margin-top:6px">手机扫码直接下载证书</div>
-            <div id="setup-cert-url" class="mono" style="font-size:11px;text-align:center;margin-top:2px;color:#93c5fd"></div>
+            <div class="muted" style="font-size:12px;text-align:center;margin-top:6px">手机扫码直接下载证书</div>
+            <div id="setup-cert-url" class="mono" style="font-size:11.5px;text-align:center;margin-top:3px;color:var(--blue);max-width:100%;word-break:break-all"></div>
           </div>
           <div class="setup-info">
-            <div class="section-title" style="margin-top:0">Wi-Fi 代理地址（手机手动填写）</div>
-            <div class="row-gap" style="margin-bottom:10px">
-              <code id="setup-lan-proxy" class="addr-pill">127.0.0.1:8888</code>
-              <button id="btn-setup-lan-toggle" class="btn btn-ghost btn-sm">开启局域网监听</button>
-            </div>
-            <div class="section-title">本机 macOS 快捷配置</div>
+            <div class="section-label" style="margin-top:0">Wi-Fi 代理地址（手机手动填写）</div>
             <div class="row-gap" style="margin-bottom:12px">
-              <button id="btn-install-macos-cert" class="btn btn-ghost btn-sm">安装并信任本机 CA 证书</button>
-              <a href="/api/v1/cert" class="btn btn-ghost btn-sm" download="spider-ca-cert.crt">下载 .crt 文件</a>
+              <code id="setup-lan-proxy" class="addr-pill">127.0.0.1:8888</code>
+              <button id="btn-setup-lan-toggle" class="btn btn-outline btn-sm">开启局域网监听</button>
             </div>
-            <div class="section-title">
+            <div class="section-label">本机快捷配置（macOS / Windows）</div>
+            <div class="row-gap" style="margin-bottom:12px">
+              <button id="btn-install-macos-cert" class="btn btn-outline btn-sm">安装并信任本机 CA 证书</button>
+              <a href="/api/v1/cert" class="btn btn-outline btn-sm" download="spider-ca-cert.crt">下载 .crt 文件</a>
+            </div>
+            <div class="section-label">
               <span>USB Android 设备 (ADB)</span>
               <button id="btn-refresh-adb" class="link-btn">刷新设备</button>
             </div>
             <div id="adb-list" class="adb-list muted">正在检测设备...</div>
           </div>
         </div>
-        <div class="section-title" style="margin-top:14px">命令行 / 测试脚本环境变量</div>
+        <div class="section-label" style="margin-top:14px">命令行 / Agent 环境变量</div>
         <pre id="setup-cmds" class="code-block"></pre>
       </div>
     </div>
   </div>
 
+  <input id="file-load-text" type="file" class="hidden" />
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
 </body>

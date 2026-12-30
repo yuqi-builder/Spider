@@ -57,6 +57,8 @@ def main() -> None:
         "mitmproxy_rs",
         "--collect-submodules",
         "uvicorn",
+        "--collect-submodules",
+        "spider",
         "--hidden-import",
         "segno",
         str(ROOT / "scripts" / "daemon_entry.py"),

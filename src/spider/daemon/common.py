@@ -8,6 +8,7 @@ import json
 import time
 from typing import Any
 
+from .analysis import infer_shape, parse_sse_events, redact_body_bytes, redact_headers
 from .patch import PatchError, get_path
 from .rules import glob_match, parse_match_spec, url_matches
 
@@ -53,7 +54,7 @@ class EventBus:
 
 # ---------------------------------------------------------------- views
 def build_url(d: dict) -> str:
-    default_port = {"http": 80, "https": 443}.get(d.get("scheme"))
+    default_port = {"http": 80, "https": 443, "ws": 80, "wss": 443}.get(d.get("scheme"))
     port = d.get("port")
     hostport = d.get("host") or ""
     if port and port != default_port:
@@ -63,7 +64,7 @@ def build_url(d: dict) -> str:
 
 
 def summary(d: dict) -> dict:
-    out = {
+    out: dict[str, Any] = {
         "id": d["id"],
         "time": round(d["ts_start"], 3),
         "method": d["method"],
@@ -74,9 +75,15 @@ def summary(d: dict) -> dict:
         "ms": round(d["duration_ms"]) if d.get("duration_ms") is not None else None,
         "size": d.get("resp_size") or 0,
         "type": (d.get("content_type") or "").split(";")[0] or None,
+        "session": d.get("session") or "default",
     }
     if d.get("mocked_by"):
         out["mocked_by"] = d["mocked_by"]
+    if d.get("mapped_to"):
+        out["mapped_to"] = d["mapped_to"]
+    if d.get("is_websocket"):
+        out["is_websocket"] = True
+        out["ws_count"] = d.get("ws_count") or 0
     if d.get("error"):
         out["error"] = d["error"]
     return out
@@ -119,6 +126,8 @@ def body_view(body: bytes, content_type: str | None, max_bytes: int) -> dict:
         out["full_size"] = size
     else:
         out["text"] = text
+    if "text/event-stream" in (content_type or "").lower():
+        out["sse_events"] = parse_sse_events(body)
     return out
 
 
@@ -134,12 +143,29 @@ def flow_detail(
     side: str = "both",
     max_bytes: int = 4096,
     path: str | None = None,
+    shape: bool = False,
+    redact: bool = False,
+    redact_headers_list: list[str] | None = None,
+    redact_fields_list: list[str] | None = None,
 ) -> dict:
     d = dict(row)
     base = summary(d)
+    req_h = json.loads(d["req_headers"]) if d.get("req_headers") else []
+    resp_h = json.loads(d["resp_headers"]) if d.get("resp_headers") else []
+    if redact and redact_headers_list:
+        req_h = redact_headers(req_h, redact_headers_list)
+        resp_h = redact_headers(resp_h, redact_headers_list)
+
+    def _read(s: str, ct: str | None) -> bytes:
+        raw = store.read_body(row, s)
+        if redact and redact_fields_list:
+            return redact_body_bytes(raw, ct, redact_fields_list)
+        return raw
+
     if path:
         s = "resp" if side in ("both", "resp") else "req"
-        raw = store.read_body(row, s)
+        ct = d.get("content_type") if s == "resp" else header_value(req_h, "content-type")
+        raw = _read(s, ct)
         try:
             doc = parse_json_body(raw)
         except (ValueError, UnicodeDecodeError):
@@ -148,24 +174,41 @@ def flow_detail(
             found, value = get_path(doc, path)
         except PatchError as e:
             return {"id": d["id"], "side": s, "path": path, "error": str(e)}
-        out = {"id": d["id"], "side": s, "path": path, "found": found, "value": value}
+        out: dict[str, Any] = {"id": d["id"], "side": s, "path": path, "found": found, "value": value}
         enc = json.dumps(value, ensure_ascii=False) if found else ""
         if max_bytes and len(enc) > max_bytes:
             out["value"] = enc[:max_bytes]
             out["truncated"] = True
             out["full_size"] = len(enc)
         return out
+
+    if shape:
+        s = "resp" if side in ("both", "resp") else "req"
+        ct = d.get("content_type") if s == "resp" else header_value(req_h, "content-type")
+        raw = _read(s, ct)
+        try:
+            doc = parse_json_body(raw)
+        except (ValueError, UnicodeDecodeError):
+            return {"id": d["id"], "side": s, "size": len(raw), "type": ct, "error": "body is not JSON"}
+        return {
+            "id": d["id"],
+            "side": s,
+            "size": len(raw),
+            "shape": infer_shape(doc),
+        }
+
     base["ts_end"] = d.get("ts_end")
     base["http_version"] = d.get("http_version")
     base["req_size"] = d.get("req_size") or 0
-    req_h = json.loads(d["req_headers"]) if d.get("req_headers") else []
-    resp_h = json.loads(d["resp_headers"]) if d.get("resp_headers") else []
+    if redact:
+        base["redacted"] = True
     if side in ("both", "req"):
         req: dict[str, Any] = {}
         if headers:
             req["headers"] = req_h
         if body:
-            req["body"] = body_view(store.read_body(row, "req"), header_value(req_h, "content-type"), max_bytes)
+            req_ct = header_value(req_h, "content-type")
+            req["body"] = body_view(_read("req", req_ct), req_ct, max_bytes)
         if req:
             base["request"] = req
     if side in ("both", "resp"):
@@ -173,7 +216,7 @@ def flow_detail(
         if headers:
             resp["headers"] = resp_h
         if body:
-            resp["body"] = body_view(store.read_body(row, "resp"), d.get("content_type"), max_bytes)
+            resp["body"] = body_view(_read("resp", d.get("content_type")), d.get("content_type"), max_bytes)
         if resp:
             base["response"] = resp
     return base
@@ -253,9 +296,26 @@ def sql_filters(f: dict) -> tuple[list[str], list[Any]]:
     if f.get("rule"):
         where.append("mocked_by = ?")
         params.append(f["rule"])
+    if f.get("session"):
+        where.append("session = ?")
+        params.append(f["session"])
+    if f.get("ws_only"):
+        where.append("is_websocket = 1")
     if f.get("after"):
         where.append("seq > ?")
         params.append(int(str(f["after"]).lstrip("f")))
+    if f.get("seq_gt") is not None:
+        where.append("seq > ?")
+        params.append(int(f["seq_gt"]))
+    if f.get("seq_le") is not None:
+        where.append("seq <= ?")
+        params.append(int(f["seq_le"]))
+    if f.get("exclude_signatures"):
+        sigs = list(f["exclude_signatures"])
+        if sigs:
+            qs = ",".join("?" for _ in sigs)
+            where.append(f"(UPPER(method) || ' ' || LOWER(host) || ' ' || COALESCE(path, '/')) NOT IN ({qs})")
+            params.extend(sigs)
     return where, params
 
 
@@ -283,6 +343,10 @@ def flow_pred(f: dict, s: dict) -> bool:
         return False
     if f.get("rule") and s.get("mocked_by") != f["rule"]:
         return False
+    if f.get("session") and (s.get("session") or "default") != f["session"]:
+        return False
+    if f.get("ws_only") and not s.get("is_websocket"):
+        return False
     return True
 
 
@@ -290,5 +354,11 @@ def match_spec_pred(spec: str, s: dict) -> bool:
     m = parse_match_spec(spec)
     if m["method"] != "*" and (s.get("method") or "").upper() != m["method"]:
         return False
-    return url_matches(m["url"], s.get("scheme") or "", s.get("host") or "", s.get("port"),
-                       s.get("path") or "", s.get("query") or "")
+    return url_matches(
+        m["url"],
+        s.get("scheme") or "",
+        s.get("host") or "",
+        s.get("port"),
+        s.get("path") or "",
+        s.get("query") or "",
+    )
