@@ -89,8 +89,8 @@ args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"
 
 前往 [**GitHub Releases**](https://github.com/yuqi-builder/Spider/releases/latest) 直接下载对应平台安装包，**无需安装 Python / `uv` / Rust**：
 
-- **macOS (Apple Silicon)**：`Spider_1.1.0_aarch64.dmg`
-- **Windows (x64)**：`Spider_1.1.0_x64-setup.exe`
+- **macOS (Apple Silicon)**：`Spider_1.1.1_aarch64.dmg`
+- **Windows (x64)**：`Spider_1.1.1_x64-setup.exe`
 
 > **macOS 首次打开提示**：由于当前开源版本尚未使用 Apple Developer 证书公证，如系统提示“无法验证开发者”或“文件已损坏”，在终端执行一次即可：
 > ```bash

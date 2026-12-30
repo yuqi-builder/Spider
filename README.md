@@ -89,8 +89,8 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 
 Download the prebuilt installer from [**GitHub Releases**](https://github.com/yuqi-builder/Spider/releases/latest) — no Python, `uv`, or Rust required:
 
-- **macOS (Apple Silicon)**: `Spider_1.1.0_aarch64.dmg`
-- **Windows (x64)**: `Spider_1.1.0_x64-setup.exe`
+- **macOS (Apple Silicon)**: `Spider_1.1.1_aarch64.dmg`
+- **Windows (x64)**: `Spider_1.1.1_x64-setup.exe`
 
 > **macOS First Launch**: Since this open-source build is not yet notarized with an Apple Developer certificate, if macOS warns about an unidentified developer, run once:
 > ```bash
