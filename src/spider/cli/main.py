@@ -143,6 +143,10 @@ def start(
         int, typer.Option("--ui-port", "--api-port", help="Control API & Web UI port.")
     ] = config.DEFAULT_API_PORT,
     listen_host: Annotated[str, typer.Option("--listen-host", help="Proxy bind host.")] = config.DEFAULT_HOST,
+    upstream: Annotated[
+        str | None, typer.Option("--upstream", help="Upstream HTTP/HTTPS proxy URL, e.g. http://127.0.0.1:7890 ('' to clear).")
+    ] = None,
+    upstream_auth: Annotated[str | None, typer.Option("--upstream-auth", help="Upstream proxy auth 'user:password'.")] = None,
     ssl_insecure: Annotated[bool, typer.Option("--ssl-insecure", help="Skip upstream TLS verification.")] = False,
     open_ui: Annotated[bool, typer.Option("--open", help="Open Web UI in default browser after start.")] = False,
     foreground: Annotated[bool, typer.Option("--foreground", "-f", help="Run in foreground.")] = False,
@@ -171,6 +175,10 @@ def start(
         "--listen-host",
         listen_host,
     ]
+    if upstream is not None:
+        cmd.extend(["--upstream", upstream])
+    if upstream_auth is not None:
+        cmd.extend(["--upstream-auth", upstream_auth])
     if ssl_insecure:
         cmd.append("--ssl-insecure")
 
@@ -380,6 +388,15 @@ def settings_show():
 @settings_app.command("set")
 def settings_set(
     recording: Annotated[bool | None, typer.Option("--recording/--no-recording", help="Toggle recording.")] = None,
+    upstream: Annotated[
+        str | None, typer.Option("--upstream", help="Upstream HTTP/HTTPS proxy URL, e.g. http://127.0.0.1:7890 ('' to disable).")
+    ] = None,
+    upstream_auth: Annotated[
+        str | None, typer.Option("--upstream-auth", help="Upstream proxy credentials 'user:password' ('' to clear).")
+    ] = None,
+    upstream_bypass: Annotated[
+        list[str] | None, typer.Option("--upstream-bypass", help="Hosts that bypass upstream proxy (repeatable, '' to clear).")
+    ] = None,
     ssl_passthrough: Annotated[
         list[str] | None, typer.Option("--ssl-passthrough", help="Host glob/regex to bypass MITM (repeatable, pass '' to clear).")
     ] = None,
@@ -401,6 +418,12 @@ def settings_set(
     patch: dict[str, Any] = {}
     if recording is not None:
         patch["recording"] = recording
+    if upstream is not None:
+        patch["upstream_proxy"] = upstream
+    if upstream_auth is not None:
+        patch["upstream_auth"] = upstream_auth
+    if upstream_bypass is not None:
+        patch["upstream_bypass"] = [x for x in upstream_bypass if x]
     if ssl_passthrough is not None:
         patch["ssl_passthrough"] = [x for x in ssl_passthrough if x]
     if include_host is not None:

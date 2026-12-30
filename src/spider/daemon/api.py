@@ -36,7 +36,7 @@ from .common import (
     summary,
 )
 from .rules import RuleEngine, RuleError
-from .settings import SettingsManager
+from .settings import SettingsManager, parse_upstream_proxy, validate_upstream_not_self
 from .store import Store
 
 
@@ -72,7 +72,8 @@ class AppState:
     api_host: str = config.DEFAULT_HOST
     api_port: int = config.DEFAULT_API_PORT
     cert_port: int = config.DEFAULT_CERT_PORT
-    set_lan_enabled: Callable[[bool], str] | None = None
+    set_lan_enabled: Callable[[bool], Any] | None = None
+    reload_proxy_mode: Callable[[], Any] | None = None
     request_shutdown: Callable[[], None] | None = None
     started_at: float = field(default_factory=time.time)
 
@@ -132,6 +133,7 @@ def create_app(state: AppState) -> Starlette:
                 "rules": {"total": len(engine.rules), "active": engine.active_count()},
                 "recording": s["recording"],
                 "redact": s["redact"],
+                "upstream_proxy": s.get("upstream_proxy") or "",
                 "active_session": s["active_session"],
                 "sessions": store.list_sessions(),
                 "cert": str(config.ca_cert_path()),
@@ -151,10 +153,36 @@ def create_app(state: AppState) -> Starlette:
 
     async def settings_update(request: Request):
         payload = await read_json(request)
+        prev = settings.get()
+        if "upstream_proxy" in payload or "upstream_auth" in payload:
+            raw_u = payload["upstream_proxy"] if "upstream_proxy" in payload else prev.get("upstream_proxy", "")
+            raw_a = payload["upstream_auth"] if "upstream_auth" in payload else prev.get("upstream_auth", "")
+            try:
+                clean_u, _ = parse_upstream_proxy(raw_u, raw_a)
+                validate_upstream_not_self(clean_u, state.proxy_port, extra_hosts=(setup_mod.detect_lan_ip(),))
+            except ValueError as e:
+                return err("BAD_REQUEST", str(e))
         try:
             updated = settings.update(payload)
         except ValueError as e:
             return err("BAD_REQUEST", str(e))
+        if (
+            updated.get("upstream_proxy") != prev.get("upstream_proxy")
+            or updated.get("upstream_auth") != prev.get("upstream_auth")
+        ) and state.reload_proxy_mode is not None:
+            try:
+                res = state.reload_proxy_mode()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as e:
+                # Roll back upstream on rebind failure
+                settings.update(
+                    {
+                        "upstream_proxy": prev.get("upstream_proxy", ""),
+                        "upstream_auth": prev.get("upstream_auth", ""),
+                    }
+                )
+                return err("UPSTREAM_ERROR", f"failed to apply upstream proxy: {e}", 500)
         if updated.get("max_flows"):
             await asyncio.to_thread(store.prune_flows, int(updated["max_flows"]))
         bus.publish("settings", updated)
@@ -802,6 +830,10 @@ def create_app(state: AppState) -> Starlette:
             return err("ADB_FAILED", str(e))
         return JSONResponse(res)
 
+    async def setup_detect_upstream(request: Request):
+        res = await asyncio.to_thread(setup_mod.detect_existing_upstream, state.proxy_port)
+        return JSONResponse(res)
+
     async def fs_pick(request: Request):
         try:
             body = await request.json()
@@ -862,6 +894,7 @@ def create_app(state: AppState) -> Starlette:
         Route("/api/v1/setup/cert-install", setup_cert_install, methods=["POST"]),
         Route("/api/v1/setup/adb/push-cert", setup_adb_push, methods=["POST"]),
         Route("/api/v1/setup/adb/reverse", setup_adb_reverse, methods=["POST"]),
+        Route("/api/v1/setup/detect-upstream", setup_detect_upstream, methods=["GET"]),
         Route("/api/v1/fs/pick", fs_pick, methods=["POST"]),
         Route("/api/v1/fs/stat", fs_stat, methods=["POST"]),
         Route("/api/v1/flows", flows_list, methods=["GET"]),

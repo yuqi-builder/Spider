@@ -305,6 +305,121 @@ def pick_local_path(
     raise RuntimeError(f"Native file picker is not supported on platform {plat!r}")
 
 
+_COMMON_LOCAL_PROXIES: tuple[tuple[int, str], ...] = (
+    (7890, "Clash / Mihomo (port 7890)"),
+    (7897, "Clash Verge (port 7897)"),
+    (6152, "Surge (port 6152)"),
+    (1087, "V2RayU / ShadowsocksX (port 1087)"),
+    (10809, "v2rayN (port 10809)"),
+    (8118, "Privoxy (port 8118)"),
+    (12334, "Hiddify (port 12334)"),
+    (20171, "v2rayA (port 20171)"),
+)
+
+
+def _port_open_local(port: int, timeout: float = 0.06) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _detect_os_sysproxy_url(spider_port: int, *, _platform: str | None = None) -> str | None:
+    plat = _platform or sys.platform
+    if plat == "darwin" and shutil.which("networksetup"):
+        try:
+            out = subprocess.run(
+                ["networksetup", "-listallnetworkservices"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+            for line in out.stdout.splitlines()[1:]:
+                svc = line.strip()
+                if not svc or svc.startswith("*"):
+                    continue
+                res = subprocess.run(
+                    ["networksetup", "-getwebproxy", svc],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=2,
+                )
+                kv: dict[str, str] = {}
+                for row in res.stdout.splitlines():
+                    if ":" in row:
+                        k, v = row.split(":", 1)
+                        kv[k.strip().lower()] = v.strip()
+                if kv.get("enabled", "").lower() == "yes" and kv.get("server") and kv.get("port"):
+                    try:
+                        p = int(kv["port"])
+                    except ValueError:
+                        continue
+                    if p != spider_port and p > 0:
+                        return f"http://{kv['server']}:{p}"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    elif plat == "win32":
+        st = get_proxy_status(expected_port=None)
+        if st.get("enabled") and st.get("proxy"):
+            raw = str(st["proxy"]).strip()
+            if f":{spider_port}" not in raw:
+                return raw if "://" in raw else f"http://{raw}"
+    return None
+
+
+def detect_existing_upstream(
+    spider_port: int = config.DEFAULT_PROXY_PORT,
+    *,
+    _env: dict[str, str] | None = None,
+    _port_probe=None,
+    _os_proxy: str | None = None,
+) -> dict[str, Any]:
+    """Detect existing local/corporate upstream proxies (OS sysproxy, env vars, common local proxy ports)."""
+    from .settings import parse_upstream_proxy, validate_upstream_not_self
+
+    env = _env if _env is not None else os.environ
+    probe = _port_probe or _port_open_local
+    candidates: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(raw_url: str | None, source: str) -> None:
+        if not raw_url:
+            return
+        try:
+            clean, _ = parse_upstream_proxy(raw_url)
+            if not clean:
+                return
+            validate_upstream_not_self(clean, spider_port)
+        except ValueError:
+            return
+        if clean not in seen:
+            seen.add(clean)
+            candidates.append({"url": clean, "source": source})
+
+    os_url = _os_proxy if _os_proxy is not None else _detect_os_sysproxy_url(spider_port)
+    if os_url:
+        _add(os_url, "Current OS System Proxy")
+
+    for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+        v = env.get(k)
+        if v:
+            _add(v, f"Env {k}")
+
+    for port, label in _COMMON_LOCAL_PROXIES:
+        if port == spider_port:
+            continue
+        if probe(port):
+            _add(f"http://127.0.0.1:{port}", label)
+
+    return {
+        "recommended": candidates[0]["url"] if candidates else None,
+        "candidates": candidates,
+    }
+
+
 def make_qr_svg(data: str) -> str:
     import segno
 

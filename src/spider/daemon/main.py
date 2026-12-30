@@ -20,11 +20,17 @@ from .addon import SpiderAddon
 from .api import AppState, create_app
 from .common import EventBus
 from .rules import RuleEngine
-from .settings import SettingsManager
-from .setup import create_cert_portal_app
+from .settings import SettingsManager, validate_upstream_not_self
+from .setup import create_cert_portal_app, detect_lan_ip
 from .store import Store
 
 log = logging.getLogger("spider")
+
+
+def _build_proxy_mode(listen_host: str, port: int, upstream_url: str = "") -> str:
+    if upstream_url:
+        return f"upstream:{upstream_url}@{listen_host}:{port}"
+    return f"regular@{listen_host}:{port}"
 
 
 def _write_runtime(proxy_host: str, proxy_port: int, api_port: int) -> None:
@@ -56,6 +62,13 @@ async def run(args: argparse.Namespace) -> None:
             master.options.update(ignore_hosts=settings.mitm_ignore_hosts())
 
     settings = SettingsManager(on_change=on_settings_change)
+    if args.upstream is not None or args.upstream_auth is not None:
+        patch: dict[str, str] = {}
+        if args.upstream is not None:
+            patch["upstream_proxy"] = args.upstream
+        if args.upstream_auth is not None:
+            patch["upstream_auth"] = args.upstream_auth
+        settings.update(patch)
 
     # Resolve initial listen host: explicit --listen-host > saved settings.lan_enabled > --default-listen-host
     if args.listen_host:
@@ -69,7 +82,14 @@ async def run(args: argparse.Namespace) -> None:
         else:
             initial_host = args.default_listen_host
 
-    initial_mode = f"regular@{initial_host}:{args.port}"
+    upstream_url, upstream_auth = settings.effective_upstream()
+    try:
+        validate_upstream_not_self(upstream_url, args.port, extra_hosts=(detect_lan_ip(),))
+    except ValueError as exc:
+        log.warning("ignoring invalid saved upstream_proxy: %s", exc)
+        upstream_url, upstream_auth = "", None
+
+    initial_mode = _build_proxy_mode(initial_host, args.port, upstream_url)
     opts = Options(
         listen_host=initial_host,
         listen_port=args.port,
@@ -78,25 +98,35 @@ async def run(args: argparse.Namespace) -> None:
         ignore_hosts=settings.mitm_ignore_hosts(),
     )
     master = DumpMaster(opts, loop=loop, with_termlog=False, with_dumper=False)
-    master.options.update(ssl_insecure=args.ssl_insecure, connection_strategy="lazy")
+    master.options.update(
+        ssl_insecure=args.ssl_insecure,
+        connection_strategy="lazy",
+        upstream_auth=upstream_auth,
+    )
     master.addons.add(SpiderAddon(store, engine, bus, settings=settings))
 
     cert_port = args.cert_port
     if cert_port is None:
         cert_port = config.DEFAULT_CERT_PORT if args.api_port == config.DEFAULT_API_PORT else 0
 
-    async def switch_lan(enabled: bool) -> str:
-        host = "0.0.0.0" if enabled else "127.0.0.1"
-        mode_spec = f"regular@{host}:{args.port}"
-        master.options.update(listen_host=host, mode=[mode_spec])
+    async def apply_proxy_mode(listen_host: str | None = None) -> str:
+        host = listen_host or state.proxy_host
+        up_url, up_auth = settings.effective_upstream()
+        validate_upstream_not_self(up_url, args.port, extra_hosts=(detect_lan_ip(),))
+        mode_spec = _build_proxy_mode(host, args.port, up_url)
+        master.options.update(listen_host=host, mode=[mode_spec], upstream_auth=up_auth)
         ps = master.addons.get("proxyserver")
         if ps is not None:
             await ps.servers.update([ProxyMode.parse(mode_spec)])
         state.proxy_host = host
-        settings.update({"lan_enabled": enabled})
         _write_runtime(host, args.port, args.api_port)
-        log.info("proxy listen host switched to %s:%s", host, args.port)
+        log.info("proxy mode active: %s (upstream=%s)", mode_spec, up_url or "direct")
         return host
+
+    async def switch_lan(enabled: bool) -> str:
+        host = "0.0.0.0" if enabled else "127.0.0.1"
+        settings.update({"lan_enabled": enabled})
+        return await apply_proxy_mode(host)
 
     stopping = False
 
@@ -122,6 +152,7 @@ async def run(args: argparse.Namespace) -> None:
         api_port=args.api_port,
         cert_port=cert_port,
         set_lan_enabled=switch_lan,
+        reload_proxy_mode=apply_proxy_mode,
         request_shutdown=stop,
     )
     app = create_app(state)
@@ -191,6 +222,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--cert-port", type=int, default=None)
     ap.add_argument("--listen-host", default=None)
     ap.add_argument("--default-listen-host", default=config.DEFAULT_HOST)
+    ap.add_argument("--upstream", default=None)
+    ap.add_argument("--upstream-auth", default=None)
     ap.add_argument("--ssl-insecure", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(

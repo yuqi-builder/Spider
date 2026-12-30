@@ -65,6 +65,9 @@ def settings_get() -> str:
 @mcp.tool()
 def settings_update(
     recording: bool | None = None,
+    upstream_proxy: str | None = None,
+    upstream_auth: str | None = None,
+    upstream_bypass: list[str] | None = None,
     ssl_passthrough: list[str] | None = None,
     include_hosts: list[str] | None = None,
     exclude_hosts: list[str] | None = None,
@@ -74,11 +77,14 @@ def settings_update(
     redact: bool | None = None,
     active_session: str | None = None,
 ) -> str:
-    """Update Spider runtime settings (hot-applied immediately)."""
+    """Update Spider runtime settings (hot-applied immediately, including upstream_proxy chaining)."""
     patch = {
         k: v
         for k, v in {
             "recording": recording,
+            "upstream_proxy": upstream_proxy,
+            "upstream_auth": upstream_auth,
+            "upstream_bypass": upstream_bypass,
             "ssl_passthrough": ssl_passthrough,
             "include_hosts": include_hosts,
             "exclude_hosts": exclude_hosts,

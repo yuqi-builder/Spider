@@ -39,6 +39,10 @@
               <span>System Proxy</span>
               <span id="sysproxy-label" class="menu-state">OFF</span>
             </button>
+            <button id="btn-upstream-shortcut" class="menu-item menu-toggle" title="Chain Spider to Clash / V2Ray / corporate proxy">
+              <span>Upstream Proxy</span>
+              <span id="upstream-label" class="menu-state">Direct</span>
+            </button>
             <div class="menu-sep"></div>
             <button id="btn-cert-guide" class="menu-item">Connect Phone &amp; CA Cert...</button>
             <button id="btn-settings" class="menu-item">Settings...</button>
@@ -459,6 +463,28 @@
         <button class="icon-btn" data-close="settings-modal">&times;</button>
       </div>
       <form id="settings-form" class="modal-body">
+        <fieldset class="fieldset" style="margin-top:0;margin-bottom:12px">
+          <legend>Upstream Proxy (Clash / V2Ray / Corporate Proxy)</legend>
+          <div class="field">
+            <span>Upstream HTTP / HTTPS Proxy URL (blank = direct)</span>
+            <div class="row-gap">
+              <input id="sf-upstream" class="input mono grow" placeholder="http://127.0.0.1:7890" />
+              <button type="button" id="btn-detect-upstream" class="btn btn-outline btn-sm">Detect Proxy</button>
+            </div>
+            <div id="sf-upstream-candidates" class="row-gap hidden" style="margin-top:6px"></div>
+          </div>
+          <div class="grid-2" style="margin-top:8px">
+            <label class="field">
+              <span>Proxy Auth (optional, user:password)</span>
+              <input id="sf-upstream-auth" type="password" class="input mono" placeholder="user:pass" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Bypass Hosts (comma-sep, direct connect)</span>
+              <input id="sf-upstream-bypass" class="input mono" placeholder="localhost, 127.0.0.1, ::1, *.local" />
+            </label>
+          </div>
+        </fieldset>
+
         <div class="grid-2">
           <label class="field">
             <span>SSL Pass-through Hosts (one per line, bypass MITM)</span>

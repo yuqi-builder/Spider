@@ -204,9 +204,23 @@
     }
   }
 
+  function renderUpstreamUI(url) {
+    const lbl = $("#upstream-label");
+    if (!lbl) return;
+    const clean = (url || "").trim();
+    if (clean) {
+      lbl.textContent = clean.replace(/^https?:\/\//, "");
+      lbl.classList.add("on");
+    } else {
+      lbl.textContent = "Direct";
+      lbl.classList.remove("on");
+    }
+  }
+
   async function loadSettings() {
     state.settings = await api("/api/v1/settings");
     renderRecordingUI(Boolean(state.settings.recording));
+    renderUpstreamUI(state.settings.upstream_proxy);
   }
 
   async function loadSetup() {
@@ -1063,9 +1077,15 @@
     }
   }
 
-  async function openSettingsModal() {
+  async function openSettingsModal(focusUpstream = false) {
     await loadSettings();
     const s = state.settings;
+    $("#sf-upstream").value = s.upstream_proxy || "";
+    $("#sf-upstream-auth").value = s.upstream_auth || "";
+    $("#sf-upstream-bypass").value = (s.upstream_bypass || []).join(", ");
+    const candBox = $("#sf-upstream-candidates");
+    candBox.innerHTML = "";
+    candBox.classList.add("hidden");
     $("#sf-ssl").value = (s.ssl_passthrough || []).join("\n");
     $("#sf-inc").value = (s.include_hosts || []).join("\n");
     $("#sf-exch").value = (s.exclude_hosts || []).join("\n");
@@ -1075,6 +1095,7 @@
     $("#sf-static").checked = Boolean(s.exclude_static);
     $("#sf-redact").checked = Boolean(s.redact);
     $("#settings-modal").classList.remove("hidden");
+    if (focusUpstream) setTimeout(() => $("#sf-upstream")?.focus(), 20);
   }
 
   async function openHitsModal(rid) {
@@ -1143,6 +1164,7 @@
     es.addEventListener("settings", (ev) => {
       state.settings = JSON.parse(ev.data);
       renderRecordingUI(Boolean(state.settings.recording));
+      renderUpstreamUI(state.settings.upstream_proxy);
     });
     es.addEventListener("rule", () => loadRules());
   }
@@ -1523,13 +1545,51 @@
 
   $("#btn-run-diff").addEventListener("click", runDiff);
 
-  $("#btn-settings").addEventListener("click", openSettingsModal);
+  $("#btn-settings").addEventListener("click", () => openSettingsModal(false));
+  $("#btn-upstream-shortcut").addEventListener("click", () => openSettingsModal(true));
+  $("#btn-detect-upstream").addEventListener("click", async () => {
+    const btn = $("#btn-detect-upstream");
+    const box = $("#sf-upstream-candidates");
+    btn.disabled = true;
+    btn.textContent = "Detecting...";
+    try {
+      const res = await api("/api/v1/setup/detect-upstream");
+      const list = res.candidates || [];
+      if (!list.length) {
+        box.innerHTML = `<span class="muted" style="font-size:12px">No local proxy detected (enter your proxy's HTTP/mixed port manually, e.g. http://127.0.0.1:7890).</span>`;
+        box.classList.remove("hidden");
+      } else {
+        $("#sf-upstream").value = list[0].url;
+        box.innerHTML = list
+          .map(
+            (c) =>
+              `<button type="button" class="btn btn-outline btn-sm mono" data-pick-upstream="${esc(c.url)}">${esc(c.url)} · ${esc(c.source)}</button>`
+          )
+          .join("");
+        box.classList.remove("hidden");
+        toast(`Detected ${list[0].source}`);
+      }
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Detect Proxy";
+    }
+  });
+  $("#sf-upstream-candidates").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-pick-upstream]");
+    if (b) $("#sf-upstream").value = b.dataset.pickUpstream;
+  });
+
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await api("/api/v1/settings", {
+      const updated = await api("/api/v1/settings", {
         method: "PATCH",
         body: {
+          upstream_proxy: $("#sf-upstream").value.trim(),
+          upstream_auth: $("#sf-upstream-auth").value.trim(),
+          upstream_bypass: $("#sf-upstream-bypass").value,
           ssl_passthrough: $("#sf-ssl").value,
           include_hosts: $("#sf-inc").value,
           exclude_hosts: $("#sf-exch").value,
@@ -1541,7 +1601,8 @@
         },
       });
       $("#settings-modal").classList.add("hidden");
-      toast("Settings saved");
+      renderUpstreamUI(updated.upstream_proxy);
+      toast(updated.upstream_proxy ? `Settings saved (Upstream → ${updated.upstream_proxy})` : "Settings saved");
       await loadSettings();
     } catch (err) {
       toast(err.message);

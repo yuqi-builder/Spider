@@ -235,57 +235,60 @@ class SpiderAddon:
             )
         except Exception:  # never break traffic because of a rule bug
             log.exception("rule matching failed")
-            return
-        if not rule:
-            return
+            rule = None
 
-        flow.metadata["spider_rule"] = rule["id"]
-        action = rule["action"]
-        t = action["type"]
-        delay = (action.get("delay_ms") or 0) / 1000
+        if rule:
+            flow.metadata["spider_rule"] = rule["id"]
+            action = rule["action"]
+            t = action["type"]
+            delay = (action.get("delay_ms") or 0) / 1000
 
-        if t in ("replace", "error"):
-            if delay:
-                await asyncio.sleep(delay)
-            flow.response = build_mock_response(rule)
-        elif t == "patch":
-            flow.metadata["spider_patch"] = action
-        elif t == "fault":
-            kind = action["kind"]
-            if kind == "delay":
-                await asyncio.sleep(delay)
-            elif kind == "timeout":
-                await asyncio.sleep(delay or DEFAULT_TIMEOUT_MS / 1000)
-                flow.metadata["spider_note"] = "mock: simulated timeout"
-                flow.kill()
-            elif kind == "reset":
+            if t in ("replace", "error"):
                 if delay:
                     await asyncio.sleep(delay)
-                flow.metadata["spider_note"] = "mock: simulated connection reset"
-                flow.kill()
-        elif t == "rewrite":
-            if delay:
-                await asyncio.sleep(delay)
-            self._apply_req_rewrite(flow, action)
-            resp_patch: dict = {}
-            if action.get("resp_ops"):
-                resp_patch["ops"] = action["resp_ops"]
-            if "resp_merge" in action:
-                resp_patch["merge"] = action["resp_merge"]
-            if action.get("resp_headers"):
-                resp_patch["headers"] = action["resp_headers"]
-            if action.get("status"):
-                resp_patch["status"] = action["status"]
-            if resp_patch:
-                flow.metadata["spider_patch"] = resp_patch
-        elif t == "map_remote":
-            if delay:
-                await asyncio.sleep(delay)
-            self._apply_map_remote(flow, action)
-        elif t == "map_local":
-            if delay:
-                await asyncio.sleep(delay)
-            await self._apply_map_local(flow, rule)
+                flow.response = build_mock_response(rule)
+            elif t == "patch":
+                flow.metadata["spider_patch"] = action
+            elif t == "fault":
+                kind = action["kind"]
+                if kind == "delay":
+                    await asyncio.sleep(delay)
+                elif kind == "timeout":
+                    await asyncio.sleep(delay or DEFAULT_TIMEOUT_MS / 1000)
+                    flow.metadata["spider_note"] = "mock: simulated timeout"
+                    flow.kill()
+                elif kind == "reset":
+                    if delay:
+                        await asyncio.sleep(delay)
+                    flow.metadata["spider_note"] = "mock: simulated connection reset"
+                    flow.kill()
+            elif t == "rewrite":
+                if delay:
+                    await asyncio.sleep(delay)
+                self._apply_req_rewrite(flow, action)
+                resp_patch: dict = {}
+                if action.get("resp_ops"):
+                    resp_patch["ops"] = action["resp_ops"]
+                if "resp_merge" in action:
+                    resp_patch["merge"] = action["resp_merge"]
+                if action.get("resp_headers"):
+                    resp_patch["headers"] = action["resp_headers"]
+                if action.get("status"):
+                    resp_patch["status"] = action["status"]
+                if resp_patch:
+                    flow.metadata["spider_patch"] = resp_patch
+            elif t == "map_remote":
+                if delay:
+                    await asyncio.sleep(delay)
+                self._apply_map_remote(flow, action)
+            elif t == "map_local":
+                if delay:
+                    await asyncio.sleep(delay)
+                await self._apply_map_local(flow, rule)
+
+        # Respect upstream_bypass (e.g. localhost / 127.0.0.1 / intranet / map_remote to local dev server)
+        if flow.response is None and self.settings.should_bypass_upstream(flow.request.pretty_host):
+            flow.server_conn.via = None
 
     async def response(self, flow: http.HTTPFlow) -> None:
         action = flow.metadata.get("spider_patch")

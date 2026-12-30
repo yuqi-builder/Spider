@@ -4,7 +4,59 @@
 
 **Agent-first programmable network interception & mock proxy with a built-in Web UI and Tauri 2 desktop app.**
 
-Built as a single-process stack on `mitmproxy` + `Starlette` + `SQLite`, Spider lets AI Agents intercept, rewrite, map, mock, diff, replay, and assert HTTP/HTTPS/WebSocket traffic via **CLI / HTTP API / MCP**, while giving developers a clean dual-pane visual console to inspect live traffic, connect phones out of the box, and manage rules.
+Built as a single-process stack on `mitmproxy` + `Starlette` + `SQLite`, Spider lets AI Agents intercept, rewrite, map, mock, diff, replay, and assert HTTP/HTTPS/WebSocket traffic via **CLI / HTTP API / MCP**, while giving developers a clean dual-pane visual console that coexists with Clash / V2Ray / corporate proxies and connects mobile devices out of the box.
+
+![Spider Console — Redesigned Dual-Pane UI](docs/assets/spider-ui.png)
+
+### See It in Action (Agent MCP: Patch → Trigger → Assert)
+
+![Spider MCP Workflow Demo](docs/assets/spider-mcp-demo.gif)
+
+---
+
+## Connect Your AI Agent in 10 Seconds (Zero Clone via `uvx`)
+
+First launch `Spider.app` (or run `uvx --from git+https://github.com/yuqi-builder/Spider.git spider start --open`), then paste the matching command/config into your Agent:
+
+### Claude Code
+```bash
+claude mcp add spider -- uvx --from git+https://github.com/yuqi-builder/Spider.git spider-mcp
+```
+
+### OpenAI Codex CLI
+```bash
+codex mcp add spider -- uvx --from git+https://github.com/yuqi-builder/Spider.git spider-mcp
+```
+Or add to `~/.codex/config.toml`:
+```toml
+[mcp_servers.spider]
+command = "uvx"
+args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"]
+```
+
+### Cursor
+Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
+```json
+{
+  "mcpServers": {
+    "spider": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"]
+    }
+  }
+}
+```
+
+<details>
+<summary>Exposed MCP Tools (30+) & Read-Only Resources</summary>
+
+- **Flows & Assertions**: `spider_status`, `flows_list`, `flows_show`, `flows_wait`, `flows_diff`, `flows_replay`, `flows_curl`, `flows_ws_messages`, `flows_assert`, `flows_clear`
+- **Mock / Rewrite / Map Rules**: `mock_add`, `mock_show`, `mock_update`, `mock_from_flow`, `mock_list`, `mock_solo`, `mock_wait`, `mock_hits`, `mock_toggle`, `mock_remove`, `mock_batch`, `mock_load_yaml`, `mock_dump_yaml`
+- **Marks, Baselines & Settings**: `mark_create`, `mark_list`, `mark_delete`, `baseline_record`, `baseline_list`, `baseline_clear`, `settings_get`, `settings_update`
+- **Resources**: `spider://status`, `spider://rules/active`, `spider://schema/yaml`
+- **CLI Self-Discovery** (if not using MCP): run `spider --help --json` or `spider mock schema --json`
+
+</details>
 
 ---
 
@@ -13,6 +65,7 @@ Built as a single-process stack on `mitmproxy` + `Starlette` + `SQLite`, Spider 
 - **HTTP / HTTPS / WebSocket / SSE Interception**:
   - Local MITM proxy (default `:8888`) recording flows in SQLite with large bodies (>64KB) offloaded to disk and automatic retention pruning (`max_flows`).
   - Live **WebSocket** bidirectional frame capture & inspection, plus automatic **SSE (`text/event-stream`)** event parsing.
+  - **Upstream Proxy Chaining**: Chain Spider directly to **Clash / Mihomo / V2Ray / Surge / corporate HTTP/HTTPS proxies** with one-click **Detect Proxy**, optional Basic auth, self-loop protection, and host bypass (`localhost`, `127.0.0.1`, `*.local`) — leave Spider running alongside your VPN every day without conflicts.
   - **Runtime Controls**: `Recording` toggle (pause capture while keeping mock rules active), **SSL Pass-through** (`ignore_hosts`), host/path include & exclude filters, static-asset exclusion, multi-session isolation (`X-Spider-Session` / `Proxy-Authorization`), and automatic secret redaction.
 - **Full-Featured Mock, Rewrite & Mapping Engine (8 Actions)**:
   - `replace` (full response override), `patch` (jq-style JSON field updates / `del()` / RFC 7386 Merge Patch on live responses), `error` (HTTP/business errors), `fault` (`delay` / `timeout` / `reset`), `rewrite` (modify upstream request headers, query params, JSON body, or response), `map_remote` (forward traffic to another upstream), `map_local` (serve a live local file or directory with auto MIME, `strip_prefix`, `index.html`, optional `fallback_to_remote`, and path-traversal protection), and `ws_mock` (replace / patch / drop WebSocket frames).
@@ -21,14 +74,12 @@ Built as a single-process stack on `mitmproxy` + `Starlette` + `SQLite`, Spider 
 - **Debugging, Diff, Replay & Agent Verification**:
   - **Flow Diff** (`flows diff`), **Replay / Edit & Replay** (`flows replay`), **cURL export** (`flows curl`), **HAR 1.2** import/export, and JSON **`--shape`** schema summaries.
   - **Declarative Assertions & Baselines**: `spider expect` (exits with code `5` on failure), timeline markers (`spider mark`), and regression baselines (`spider baseline`).
-  - **Agent-First Ergonomics**: automatic JSON output when piped, `--json` / `--table` anywhere, compact summaries by default, and machine-readable discovery via `spider --help --json` and `spider mock schema`.
 - **Redesigned Web Console (`http://127.0.0.1:9999`) & Tauri 2 Desktop App (`Spider.app`)**:
   - **Dual-Pane ChatGPT/Codex-Style UI**: High-contrast light default with dark theme toggle, collapsible sidebar, **Tree** / **Seq** views with live green arrival highlights, Headers above Body, full un-truncated JSON tree & raw view.
   - **Right-Click Request Menu**: `Mock This Request`, `Map Local...`, `Replay`, `Edit & Replay...`, `Copy as cURL`, `Diff with...`, and `Copy URL`.
   - **Native File & Folder Picker**: Map Local supports native OS **Choose File...** / **Choose Folder...** with live path status; body & payload editors include **Load File...** and **Format JSON**.
   - **Out-of-the-Box Phone Connection**: Desktop app listens on `0.0.0.0:8888` by default with hot LAN socket rebind (`127.0.0.1` ↔ `0.0.0.0`), QR-code CA cert portal (`:9998`), and USB Android ADB cert push / reverse proxy.
   - **Native Desktop Shell (`desktop/`)**: Tauri 2 app with macOS native Menu Bar (`Spider / Edit / Proxy / Rules / View`), tray menu, macOS & Windows system proxy / CA cert helpers, and automatic cleanup on quit.
-- **MCP Server (`spider-mcp`)**: stdio transport exposing 30+ tools (flows, rules, batch, diff, replay, curl, ws, assert, marks, baselines, settings) and 3 read-only resources (`spider://status`, `spider://rules/active`, `spider://schema/yaml`).
 
 ---
 
@@ -47,26 +98,21 @@ Download the prebuilt installer from [**GitHub Releases**](https://github.com/yu
 > ```
 > Then open `Spider.app`. It automatically launches the local proxy (`0.0.0.0:8888`, mobile-ready out of the box) and control server (`127.0.0.1:9999`), provides a native macOS Menu Bar + tray icon, hides to tray on close, and stops the daemon & restores system proxy on **Quit Spider**. Press `Cmd + R` / `F5` inside the window to reload.
 
-### Option B: Run from Source (CLI / MCP / Development)
+### Option B: Run Instantly via `uvx` (No Clone) or From Source
 
-Requires Python `3.11 – 3.13` and [`uv`](https://docs.astral.sh/uv/):
+With [`uv`](https://docs.astral.sh/uv/) installed, launch Spider directly without cloning:
+
+```bash
+uvx --from git+https://github.com/yuqi-builder/Spider.git spider start --open
+```
+
+Or install globally / develop from source (Python `3.11 – 3.13`):
 
 ```bash
 git clone https://github.com/yuqi-builder/Spider.git
 cd Spider
 uv sync
-```
-
-Optionally install `spider` and `spider-mcp` globally so agents can invoke them from any directory:
-
-```bash
 uv tool install -e .
-```
-
-Start the proxy and Web console:
-
-```bash
-# Proxy on 127.0.0.1:8888 (or pass --listen-host 0.0.0.0 for LAN), Web UI & Control API on http://127.0.0.1:9999
 uv run spider start --open
 ```
 
@@ -82,10 +128,10 @@ open src-tauri/target/release/bundle/macos/Spider.app
 
 ```bash
 # Print CA cert path
-uv run spider cert path
+spider cert path
 
 # Install and trust on macOS (login keychain) or Windows (CurrentUser\Root)
-uv run spider cert install
+spider cert install
 
 # Or test directly with curl
 curl -x http://127.0.0.1:8888 --cacert ~/.spider/certs/mitmproxy-ca-cert.pem https://httpbin.org/get
@@ -93,18 +139,33 @@ curl -x http://127.0.0.1:8888 --cacert ~/.spider/certs/mitmproxy-ca-cert.pem htt
 
 ---
 
-## Proxy Configuration (Desktop & Mobile)
+## Proxy Configuration (Desktop, Upstream VPN & Mobile)
 
-### Shell / Test Scripts
+### Coexisting with Clash / Mihomo / V2Ray / Corporate Proxy (Upstream Proxy)
+Chain traffic as `App / System → Spider (:8888) → Clash / Corporate Proxy (:7890)` with zero conflict:
+- **In Web UI / `Spider.app`**: Click **Spider ▾ → Upstream Proxy** (or **Settings...**), click **Detect Proxy** to auto-discover Clash/Surge/V2Ray/OS proxy, and **Save** (hot-applied immediately without restarting Spider).
+- **Via CLI**:
+  ```bash
+  # Hot-chain running Spider to Clash / Mihomo (localhost/intranet auto-bypassed)
+  spider settings set --upstream http://127.0.0.1:7890
+
+  # Corporate proxy with Basic auth + custom bypass list
+  spider settings set --upstream http://proxy.corp.local:8080 \
+    --upstream-auth user:pass \
+    --upstream-bypass localhost --upstream-bypass 127.0.0.1 --upstream-bypass '*.corp.local'
+
+  # Disable upstream proxy (back to direct)
+  spider settings set --upstream ""
+  ```
+
+### Shell / Test Scripts & System Proxy
 ```bash
 export HTTP_PROXY=http://127.0.0.1:8888
 export HTTPS_PROXY=http://127.0.0.1:8888
-```
 
-### System Proxy (macOS / Windows)
-```bash
-uv run spider sysproxy on
-uv run spider sysproxy off
+# macOS / Windows system proxy
+spider sysproxy on
+spider sysproxy off
 ```
 
 ### Physical Mobile Devices (iOS / Android)
@@ -121,12 +182,12 @@ In `Spider.app`, LAN listening (`0.0.0.0:8888`) is enabled by default. Open **Sp
 
 ```bash
 # ── Lifecycle & Settings
-spider start [--port 8888] [--ui-port 9999] [--listen-host 0.0.0.0] [--open]
+spider start [--port 8888] [--ui-port 9999] [--listen-host 0.0.0.0] [--upstream http://127.0.0.1:7890] [--open]
 spider stop
 spider status --json
 spider record on | off
 spider settings show --json
-spider settings set --ssl-passthrough '*.apple.com' --exclude-static --max-flows 5000
+spider settings set --upstream http://127.0.0.1:7890 --ssl-passthrough '*.apple.com' --exclude-static
 spider session list | use <name>
 
 # ── Flow Inspection, Diff, Replay, Export & Assertions
@@ -193,44 +254,15 @@ spider mock dump -o my-rules.yaml [--group demo]
 
 ---
 
-## Using Spider with AI Agents
-
-### Option 1: MCP Server (Recommended)
-Add `spider-mcp` to your MCP client configuration:
-
-```json
-{
-  "mcpServers": {
-    "spider": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/Spider", "spider-mcp"]
-    }
-  }
-}
-```
-
-Exposed tools include:
-- **Flows & Verification**: `spider_status`, `flows_list`, `flows_show`, `flows_wait`, `flows_diff`, `flows_replay`, `flows_curl`, `flows_ws_messages`, `flows_assert`, `flows_clear`
-- **Rules**: `mock_add`, `mock_show`, `mock_update`, `mock_from_flow`, `mock_list`, `mock_solo`, `mock_wait`, `mock_hits`, `mock_toggle`, `mock_remove`, `mock_batch`, `mock_load_yaml`, `mock_dump_yaml`
-- **Marks, Baselines & Settings**: `mark_create`, `mark_list`, `mark_delete`, `baseline_record`, `baseline_list`, `baseline_clear`, `settings_get`, `settings_update`
-- **Read-Only Resources**: `spider://status`, `spider://rules/active`, `spider://schema/yaml`
-
-### Option 2: CLI Self-Discovery
-Point your agent to run:
-- `spider --help --json` — full command & parameter schema
-- `spider mock schema --json` — YAML rule template & REST batch endpoints
-
----
-
 ## Control HTTP API
 
 Listens on `http://127.0.0.1:9999` with header `Authorization: Bearer <~/.spider/token>`:
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v1/status` | Daemon status, ports, flow & active rule counts |
+| `GET` | `/api/v1/status` | Daemon status, ports, upstream proxy, flow & active rule counts |
 | `POST` | `/api/v1/shutdown` | Graceful daemon shutdown |
-| `GET / PATCH` | `/api/v1/settings` | Read/update recording, SSL pass-through, filters, `max_flows`, redaction |
+| `GET / PATCH` | `/api/v1/settings` | Read/update upstream proxy, recording, SSL pass-through, filters, `max_flows`, redaction |
 | `GET` | `/api/v1/sessions` | List active and captured session names |
 | `GET / POST / DELETE` | `/api/v1/marks` | Manage timeline marks |
 | `GET / POST / DELETE` | `/api/v1/baseline` | Record, list, or clear API baselines |
@@ -244,12 +276,12 @@ Listens on `http://127.0.0.1:9999` with header `Authorization: Bearer <~/.spider
 | `GET / POST` | `/api/v1/flows/export.har`, `/import.har` | Export or import HAR 1.2 archives |
 | `GET` | `/api/v1/flows/stream` | SSE stream for live flows, WS frames, and rule updates |
 | `POST` | `/api/v1/flows/wait` | Block until a matching flow or specific `rule` hits |
-| `GET / POST / DELETE` | `/api/v1/rules` | List, create, or clear rules (supports `map_local`, `map_remote`, `rewrite`, `ws_mock`, etc.) |
+| `GET / POST / DELETE` | `/api/v1/rules` | List, create, or clear rules (`map_local`, `map_remote`, `rewrite`, `ws_mock`, etc.) |
 | `POST` | `/api/v1/rules/batch` | Single-call bulk `create` / `enable` / `disable` / `delete` |
 | `GET / POST` | `/api/v1/rules/export.yaml`, `/import.yaml` | Export or import rules in YAML format |
 | `POST` | `/api/v1/rules/{id}/solo` | Enable one rule exclusively and disable competing rules |
 | `GET / PATCH / DELETE` | `/api/v1/rules/{id}` | Inspect, update, toggle, or delete a rule |
-| `GET` | `/api/v1/setup`, `/api/v1/setup/qr` | LAN IP, sysproxy state, cert portal URL, QR SVG, USB ADB devices |
+| `GET` | `/api/v1/setup`, `/setup/qr`, `/setup/detect-upstream` | LAN IP, sysproxy, cert portal QR, ADB devices, auto-detect existing upstream proxy |
 | `POST` | `/api/v1/setup/sysproxy`, `/lan`, `/cert-install` | Toggle system proxy, hot-rebind LAN (`0.0.0.0` ↔ `127.0.0.1`), install CA cert |
 | `POST` | `/api/v1/setup/adb/push-cert`, `/reverse` | Push CA cert or toggle USB reverse proxy on Android via ADB |
 | `POST` | `/api/v1/fs/pick`, `/api/v1/fs/stat` | Localhost-only OS native file/folder picker & path stat for Map Local |
@@ -263,7 +295,7 @@ Runtime data is stored under `~/.spider/` (override with `SPIDER_HOME`):
 ```text
 ~/.spider/
   spider.db          # SQLite database (flows, rules, ws_messages, marks, baselines)
-  settings.json      # Persisted runtime settings (recording, LAN, filters, SSL pass-through)
+  settings.json      # Persisted runtime settings (upstream proxy, recording, LAN, filters, SSL pass-through)
   bodies/            # Offloaded request/response bodies > 64KB
   certs/             # mitmproxy root CA certificate
   token              # Control API bearer token
@@ -278,7 +310,9 @@ Rules persist in `spider.db` across restarts, with a default `30m` TTL (`--ttl 0
 
 ```text
 Spider/
-  docs/DESIGN.md          # Design document
+  docs/
+    DESIGN.md             # Design document
+    assets/               # README screenshots & MCP workflow GIF
   examples/rules.yaml     # Sample YAML mock rules
   desktop/                # Tauri 2 desktop shell (native menu bar, tray, daemon lifecycle)
   src/spider/
@@ -288,8 +322,8 @@ Spider/
     sysproxy/             # macOS & Windows system proxy helpers
     static/               # Built-in Web UI (ChatGPT/Codex light/dark console, Map Local picker)
   tests/
-    unit/                 # Patch, rule engine, analysis, Map Local, settings & Windows mock tests
-    e2e/                  # Local upstream + daemon + CLI + WebSocket + SSE + Map Local + MCP E2E tests
+    unit/                 # Patch, rule engine, analysis, Map Local, upstream proxy, settings & Windows tests
+    e2e/                  # Local upstream + daemon + CLI + WS + SSE + Map Local + Upstream Proxy + MCP E2E tests
 ```
 
 Run tests and linter:

@@ -469,3 +469,58 @@ def test_native_file_picker_and_stat(tmp_path):
 
     res_win = pick_local_path("file", _platform="win32", _run=fake_win_ok)
     assert res_win["canceled"] is False and res_win["is_file"] is True
+
+
+def test_upstream_proxy_parsing_loop_guard_bypass_and_detect(tmp_path):
+    from spider.daemon.settings import (
+        SettingsManager,
+        parse_upstream_proxy,
+        validate_upstream_not_self,
+    )
+    from spider.daemon.setup import detect_existing_upstream
+
+    # Bare host:port normalization
+    u, a = parse_upstream_proxy("127.0.0.1:7890")
+    assert u == "http://127.0.0.1:7890" and a == ""
+
+    # Embedded credentials extraction
+    u, a = parse_upstream_proxy("http://alice:s%40cret@proxy.corp.local:8080")
+    assert u == "http://proxy.corp.local:8080" and a == "alice:s@cret"
+
+    # Reject socks5 with helpful message
+    with pytest.raises(ValueError, match="http:// or https://"):
+        parse_upstream_proxy("socks5://127.0.0.1:7890")
+
+    # Reject bad auth format
+    with pytest.raises(ValueError, match="username:password"):
+        parse_upstream_proxy("http://127.0.0.1:7890", "no-colon")
+
+    # Reject self-loop
+    with pytest.raises(ValueError, match="loop"):
+        validate_upstream_not_self("http://127.0.0.1:8888", 8888)
+    with pytest.raises(ValueError, match="loop"):
+        validate_upstream_not_self("http://10.0.0.5:8888", 8888, extra_hosts=("10.0.0.5",))
+    # Different port is fine
+    validate_upstream_not_self("http://127.0.0.1:7890", 8888)
+
+    # Persistence + bypass matching
+    sm = SettingsManager(path=tmp_path / "settings.json")
+    snap = sm.update({"upstream_proxy": "127.0.0.1:7890", "upstream_bypass": ["localhost", "127.0.0.1", "*.corp.internal"]})
+    assert snap["upstream_proxy"] == "http://127.0.0.1:7890"
+    assert sm.should_bypass_upstream("localhost") is True
+    assert sm.should_bypass_upstream("api.corp.internal") is True
+    assert sm.should_bypass_upstream("example.com") is False
+
+    sm2 = SettingsManager(path=tmp_path / "settings.json")
+    assert sm2.effective_upstream() == ("http://127.0.0.1:7890", None)
+
+    # Auto-detection skips Spider's own port and deduplicates
+    det = detect_existing_upstream(
+        spider_port=8888,
+        _os_proxy="http://127.0.0.1:7890",
+        _env={"HTTPS_PROXY": "http://127.0.0.1:8888", "HTTP_PROXY": "http://127.0.0.1:6152"},
+        _port_probe=lambda p: p in (7890, 7897),
+    )
+    urls = [c["url"] for c in det["candidates"]]
+    assert det["recommended"] == "http://127.0.0.1:7890"
+    assert urls == ["http://127.0.0.1:7890", "http://127.0.0.1:6152", "http://127.0.0.1:7897"]

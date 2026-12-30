@@ -639,3 +639,98 @@ def test_map_local_file_dir_fallback_and_security(env_ctx, tmp_path):
     )
     assert st_r.status_code == 200
     assert st_r.json()["exists"] is True and st_r.json()["is_file"] is True
+
+
+def test_upstream_proxy_hot_chain_auth_bypass_and_loop_guard(env_ctx):
+    """End-to-end test: hot-enable upstream HTTP proxy with Basic auth, verify forwarding + bypass + hot-disable."""
+    import base64
+
+    cli = env_ctx["cli"]
+    up = env_ctx["up_a"]
+    proxy = env_ctx["proxy"]
+    proxy_port = env_ctx["proxy_port"]
+    tok = (env_ctx["home"] / "token").read_text().strip()
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    # Spin up a tiny mock upstream HTTP proxy that records received requests and responds directly
+    seen_upstream: list[dict] = []
+
+    class _MockUpstreamProxy(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+        def do_GET(self):  # noqa: N802
+            seen_upstream.append(
+                {
+                    "path": self.path,
+                    "proxy_auth": self.headers.get("Proxy-Authorization"),
+                }
+            )
+            body = json.dumps({"via_upstream": True, "url": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    up_proxy_port = _free_port()
+    srv = HTTPServer(("127.0.0.1", up_proxy_port), _MockUpstreamProxy)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+
+    try:
+        # 1. Self-loop must be rejected with HTTP 400
+        bad = httpx.patch(
+            f"{env_ctx['ui']}/api/v1/settings",
+            headers=hdrs,
+            json={"upstream_proxy": f"http://127.0.0.1:{proxy_port}"},
+            timeout=5,
+        )
+        assert bad.status_code == 400
+
+        # 2. Hot-enable upstream proxy with credentials + bypass rule for 127.0.0.1
+        cli(
+            "settings",
+            "set",
+            "--upstream",
+            f"http://127.0.0.1:{up_proxy_port}",
+            "--upstream-auth",
+            "dev:secret123",
+            "--upstream-bypass",
+            "127.0.0.1",
+            "--upstream-bypass",
+            "localhost",
+        )
+
+        # Status exposes clean upstream URL without password
+        st = json.loads(cli("status").stdout)
+        assert st["upstream_proxy"] == f"http://127.0.0.1:{up_proxy_port}"
+
+        with httpx.Client(proxy=proxy, timeout=5) as c:
+            # External host (not in bypass) -> routed through mock upstream proxy WITH Basic Proxy-Authorization
+            r_ext = c.get("http://upstream-check.example/ping")
+            assert r_ext.status_code == 200
+            assert r_ext.json()["via_upstream"] is True
+            expected_auth = "Basic " + base64.b64encode(b"dev:secret123").decode()
+            assert seen_upstream and seen_upstream[-1]["proxy_auth"] == expected_auth
+
+            # Bypassed host (127.0.0.1) -> hits local upstream A directly, NOT mock upstream proxy
+            count_before = len(seen_upstream)
+            r_local = c.get(f"{up}/echo")
+            assert r_local.status_code == 200
+            assert r_local.json()["server"] == "A"
+            assert len(seen_upstream) == count_before
+
+        # 3. Hot-disable upstream proxy back to direct mode
+        cli("settings", "set", "--upstream", "", "--upstream-auth", "")
+        st2 = json.loads(cli("status").stdout)
+        assert st2["upstream_proxy"] == ""
+
+        with httpx.Client(proxy=proxy, timeout=5) as c:
+            r_direct = c.get(f"{up}/echo")
+            assert r_direct.status_code == 200
+            assert r_direct.json()["server"] == "A"
+    finally:
+        cli("settings", "set", "--upstream", "", "--upstream-auth", "")
+        srv.shutdown()
+        srv.server_close()

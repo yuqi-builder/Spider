@@ -8,9 +8,12 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from .. import config
 from .rules import glob_match
+
+DEFAULT_UPSTREAM_BYPASS = ["localhost", "127.0.0.1", "::1", "*.local"]
 
 STATIC_EXTENSIONS = (
     ".png",
@@ -39,6 +42,9 @@ def default_settings() -> dict[str, Any]:
     return {
         "recording": True,
         "lan_enabled": None,
+        "upstream_proxy": "",
+        "upstream_auth": "",
+        "upstream_bypass": list(DEFAULT_UPSTREAM_BYPASS),
         "ssl_passthrough": [],
         "include_hosts": [],
         "exclude_hosts": [],
@@ -50,6 +56,60 @@ def default_settings() -> dict[str, Any]:
         "redact_fields": list(config.DEFAULT_REDACT_FIELDS),
         "active_session": config.DEFAULT_SESSION,
     }
+
+
+def parse_upstream_proxy(raw_url: str | None, raw_auth: str | None = None) -> tuple[str, str]:
+    """Validate and normalize an upstream proxy URL and optional 'user:pass' auth.
+
+    Returns ``(clean_url, auth)`` where ``clean_url`` has credentials stripped and
+    is ``""`` when upstream proxying is disabled.
+    """
+    s = str(raw_url or "").strip()
+    auth = str(raw_auth or "").strip()
+    if not s:
+        if auth and ":" not in auth:
+            raise ValueError("upstream_auth must be in 'username:password' format")
+        return "", auth
+
+    if "://" not in s:
+        s = "http://" + s
+    parsed = urlparse(s)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"upstream_proxy only supports http:// or https:// (got {scheme!r}; "
+            "use your proxy tool's HTTP/mixed port, e.g. http://127.0.0.1:7890)"
+        )
+    host = parsed.hostname
+    if not host:
+        raise ValueError(f"invalid upstream_proxy URL: {raw_url!r}")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid upstream_proxy port: {port}")
+
+    if not auth and parsed.username is not None:
+        u = unquote(parsed.username)
+        p = unquote(parsed.password or "")
+        auth = f"{u}:{p}"
+    if auth and ":" not in auth:
+        raise ValueError("upstream_auth must be in 'username:password' format")
+
+    host_fmt = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host_fmt}:{port}", auth
+
+
+def validate_upstream_not_self(upstream_url: str, proxy_port: int, extra_hosts: tuple[str, ...] = ()) -> None:
+    """Reject an upstream proxy pointing back at Spider's own listen port to prevent infinite loops."""
+    if not upstream_url:
+        return
+    parsed = urlparse(upstream_url)
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    self_hosts = {"127.0.0.1", "localhost", "::1", "0.0.0.0", *(h.lower() for h in extra_hosts if h)}
+    if port == proxy_port and host in self_hosts:
+        raise ValueError(
+            f"upstream_proxy cannot point to Spider's own proxy port ({host}:{port}) — that would create a proxy loop"
+        )
 
 
 def _norm_str_list(val: Any) -> list[str]:
@@ -126,6 +186,14 @@ class SettingsManager:
                 nxt["recording"] = bool(patch["recording"])
             if "lan_enabled" in patch:
                 nxt["lan_enabled"] = None if patch["lan_enabled"] is None else bool(patch["lan_enabled"])
+            if "upstream_proxy" in patch or "upstream_auth" in patch:
+                raw_u = patch["upstream_proxy"] if "upstream_proxy" in patch else nxt.get("upstream_proxy", "")
+                raw_a = patch["upstream_auth"] if "upstream_auth" in patch else nxt.get("upstream_auth", "")
+                clean_u, clean_a = parse_upstream_proxy(raw_u, raw_a)
+                nxt["upstream_proxy"] = clean_u
+                nxt["upstream_auth"] = clean_a if clean_u else (clean_a if "upstream_auth" in patch else "")
+            if "upstream_bypass" in patch:
+                nxt["upstream_bypass"] = _norm_str_list(patch["upstream_bypass"])
             if "ssl_passthrough" in patch:
                 items = _norm_str_list(patch["ssl_passthrough"])
                 # Validate regexes eagerly
@@ -161,6 +229,22 @@ class SettingsManager:
         if notify and self.on_change:
             self.on_change(snap)
         return snap
+
+    def effective_upstream(self) -> tuple[str, str | None]:
+        with self.lock:
+            u = str(self._data.get("upstream_proxy") or "").strip()
+            a = str(self._data.get("upstream_auth") or "").strip()
+        return u, (a or None)
+
+    def should_bypass_upstream(self, host: str) -> bool:
+        with self.lock:
+            if not self._data.get("upstream_proxy"):
+                return False
+            patterns = list(self._data.get("upstream_bypass") or [])
+        h = (host or "").strip().lower().strip("[]")
+        if not h:
+            return False
+        return any(glob_match(pat.lower(), h) for pat in patterns)
 
     def mitm_ignore_hosts(self) -> list[str]:
         with self.lock:
