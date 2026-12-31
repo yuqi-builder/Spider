@@ -8,6 +8,8 @@ import json
 import shlex
 import time
 from datetime import UTC, datetime
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
@@ -110,6 +112,141 @@ def parse_sse_events(raw: bytes, max_events: int = 200) -> list[dict[str, Any]]:
     if len(events) < max_events:
         flush()
     return events
+
+
+# ---------------------------------------------------------------- Multipart / Cookies / Query / GraphQL parsers
+def parse_query_params(query: str | None) -> list[dict[str, str]]:
+    if not query:
+        return []
+    return [{"name": k, "value": v} for k, v in parse_qsl(query, keep_blank_values=True)]
+
+
+def parse_request_cookies(headers: list[list[str]]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for k, v in headers or []:
+        if k.lower() != "cookie":
+            continue
+        for part in v.split(";"):
+            part = part.strip()
+            if not part:
+                continue
+            name, _, val = part.partition("=")
+            out.append({"name": name.strip(), "value": val.strip()})
+    return out
+
+
+def parse_response_cookies(headers: list[list[str]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for k, v in headers or []:
+        if k.lower() != "set-cookie":
+            continue
+        parts = [p.strip() for p in v.split(";") if p.strip()]
+        if not parts:
+            continue
+        name, _, val = parts[0].partition("=")
+        item: dict[str, Any] = {
+            "name": name.strip(),
+            "value": val.strip(),
+            "domain": "",
+            "path": "",
+            "expires": "",
+            "httpOnly": False,
+            "secure": False,
+            "sameSite": "",
+        }
+        for attr in parts[1:]:
+            ak, sep, av = attr.partition("=")
+            akl = ak.strip().lower()
+            if akl == "httponly":
+                item["httpOnly"] = True
+            elif akl == "secure":
+                item["secure"] = True
+            elif akl == "domain" and sep:
+                item["domain"] = av.strip()
+            elif akl == "path" and sep:
+                item["path"] = av.strip()
+            elif akl in ("expires", "max-age") and sep:
+                item["expires"] = av.strip()
+            elif akl == "samesite" and sep:
+                item["sameSite"] = av.strip()
+        out.append(item)
+    return out
+
+
+def parse_multipart_body(raw: bytes, content_type: str | None) -> list[dict[str, Any]] | None:
+    ct = content_type or ""
+    if "multipart/" not in ct.lower() or not raw:
+        return None
+    try:
+        header_block = f"Content-Type: {ct}\r\nMIME-Version: 1.0\r\n\r\n".encode()
+        msg = BytesParser(policy=email_default_policy).parsebytes(header_block + raw)
+        if not msg.is_multipart():
+            return None
+        parts: list[dict[str, Any]] = []
+        for idx, part in enumerate(msg.iter_parts()):
+            payload = part.get_payload(decode=True) or b""
+            cd = part.get("Content-Disposition") or ""
+            name = part.get_param("name", header="content-disposition") or f"part_{idx + 1}"
+            filename = part.get_filename()
+            part_ct = part.get_content_type() or "text/plain"
+            entry: dict[str, Any] = {
+                "index": idx,
+                "name": str(name),
+                "filename": str(filename) if filename else None,
+                "content_type": part_ct,
+                "content_disposition": cd,
+                "size": len(payload),
+            }
+            if len(payload) <= 16384 and (
+                part_ct.startswith("text/")
+                or "json" in part_ct
+                or "xml" in part_ct
+                or not filename
+            ):
+                try:
+                    entry["text"] = payload.decode("utf-8")
+                except UnicodeDecodeError:
+                    entry["binary"] = True
+            else:
+                entry["binary"] = True
+            parts.append(entry)
+        return parts
+    except Exception:
+        return None
+
+
+def parse_graphql_request(raw: bytes, content_type: str | None, path: str = "") -> dict[str, Any] | None:
+    if not raw:
+        return None
+    ct = (content_type or "").lower()
+    if "json" not in ct and "graphql" not in ct and "graphql" not in (path or "").lower():
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(doc, dict) and isinstance(doc.get("query"), str):
+        q = doc["query"].strip()
+        op_name = doc.get("operationName")
+        op_type = "query"
+        low = q.lstrip().lower()
+        if low.startswith("mutation"):
+            op_type = "mutation"
+        elif low.startswith("subscription"):
+            op_type = "subscription"
+        if not op_name:
+            import re
+
+            m = re.match(r"^(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)", q)
+            if m:
+                op_name = m.group(1)
+        return {
+            "operationName": op_name or "(anonymous)",
+            "operationType": op_type,
+            "query": q,
+            "variables": doc.get("variables"),
+        }
+    return None
 
 
 # ---------------------------------------------------------------- JSON Shape

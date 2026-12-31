@@ -65,6 +65,16 @@ def settings_get() -> str:
 @mcp.tool()
 def settings_update(
     recording: bool | None = None,
+    no_caching: bool | None = None,
+    local_capture: bool | None = None,
+    local_capture_apps: list[str] | None = None,
+    socks_port: int | None = None,
+    reverse_proxies: list[dict[str, Any]] | None = None,
+    dns_spoofing: list[dict[str, Any]] | None = None,
+    access_control: dict[str, Any] | None = None,
+    throttle: dict[str, Any] | None = None,
+    client_certs: str | None = None,
+    tls_keylog_path: str | None = None,
     upstream_proxy: str | None = None,
     upstream_auth: str | None = None,
     upstream_bypass: list[str] | None = None,
@@ -77,11 +87,21 @@ def settings_update(
     redact: bool | None = None,
     active_session: str | None = None,
 ) -> str:
-    """Update Spider runtime settings (hot-applied immediately, including upstream_proxy chaining)."""
+    """Update Spider runtime settings (hot-applied immediately: upstream, no_caching, local_capture, socks_port, reverse_proxies, dns_spoofing, access_control, throttle, mTLS, TLS keylog)."""
     patch = {
         k: v
         for k, v in {
             "recording": recording,
+            "no_caching": no_caching,
+            "local_capture": local_capture,
+            "local_capture_apps": local_capture_apps,
+            "socks_port": socks_port,
+            "reverse_proxies": reverse_proxies,
+            "dns_spoofing": dns_spoofing,
+            "access_control": access_control,
+            "throttle": throttle,
+            "client_certs": client_certs,
+            "tls_keylog_path": tls_keylog_path,
             "upstream_proxy": upstream_proxy,
             "upstream_auth": upstream_auth,
             "upstream_bypass": upstream_bypass,
@@ -569,6 +589,174 @@ def mock_remove(
     if not rule_id:
         return _dump({"error": {"code": "INVALID_ARGS", "message": "provide rule_id, group, session, or set all_rules=True"}})
     return _call(lambda: _cli().delete(f"/api/v1/rules/{rule_id}"))
+
+
+@mcp.tool()
+def flows_compose(
+    url: str | None = None,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: str | None = None,
+    body_json: Any = None,
+    curl: str | None = None,
+    session: str | None = None,
+) -> str:
+    """Compose and send a new HTTP/HTTPS request through Spider (supports raw URL/method/body or a pasted cURL command)."""
+    payload = {
+        k: v
+        for k, v in {
+            "url": url,
+            "method": method,
+            "headers": headers,
+            "body": body,
+            "body_json": body_json,
+            "curl": curl,
+            "session": session,
+        }.items()
+        if v is not None
+    }
+    return _call(lambda: _cli().post("/api/v1/flows/compose", payload, timeout=35))
+
+
+@mcp.tool()
+def flows_codegen(flow_id: str, lang: str = "python_httpx") -> str:
+    """Generate runnable client code for a captured flow (curl, python_httpx, python_requests, js_fetch, node_axios, go, swift, kotlin, rust, http_raw)."""
+    return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/codegen", params={"lang": lang}))
+
+
+@mcp.tool()
+def flows_export_openapi(
+    host: str | None = None,
+    session: str | None = None,
+    title: str = "Spider Captured API",
+    fmt: str = "yaml",
+) -> str:
+    """Export captured flows as an OpenAPI 3.0.3 YAML or JSON specification."""
+    try:
+        return _cli().get_text(
+            "/api/v1/flows/export.openapi",
+            params={"host": host, "session": session, "title": title, "format": fmt},
+        )
+    except SpiderError as e:
+        return _dump(e.to_dict())
+
+
+# ---------------------------------------------------------------- Breakpoints
+@mcp.tool()
+def breakpoint_add(
+    match: str,
+    on_request: bool = True,
+    on_response: bool = False,
+    name: str | None = None,
+) -> str:
+    """Create a breakpoint rule to pause matching HTTP requests and/or responses for live inspection and editing."""
+    return _call(
+        lambda: _cli().post(
+            "/api/v1/breakpoints",
+            {"match": match, "on_request": on_request, "on_response": on_response, "name": name},
+        )
+    )
+
+
+@mcp.tool()
+def breakpoint_list() -> str:
+    """List all configured breakpoint rules."""
+    return _call(lambda: _cli().get("/api/v1/breakpoints"))
+
+
+@mcp.tool()
+def breakpoint_toggle(bp_id: str, enabled: bool) -> str:
+    """Enable or disable a breakpoint rule."""
+    return _call(lambda: _cli().patch(f"/api/v1/breakpoints/{bp_id}", {"enabled": enabled}))
+
+
+@mcp.tool()
+def breakpoint_remove(bp_id: str) -> str:
+    """Delete a breakpoint rule by ID."""
+    return _call(lambda: _cli().delete(f"/api/v1/breakpoints/{bp_id}"))
+
+
+@mcp.tool()
+def breakpoint_pending() -> str:
+    """List currently paused flows waiting at a breakpoint (with full request/response snapshots)."""
+    return _call(lambda: _cli().get("/api/v1/breakpoints/pending"))
+
+
+@mcp.tool()
+def breakpoint_resolve(
+    pending_id: str,
+    action: str = "continue",
+    method: str | None = None,
+    url: str | None = None,
+    status: int | None = None,
+    headers: dict[str, str] | list[list[str]] | None = None,
+    body: str | None = None,
+    body_json: Any = None,
+) -> str:
+    """Resolve a paused breakpoint (`action`: continue | original | drop | abort) with optional edits."""
+    payload = {
+        k: v
+        for k, v in {
+            "action": action,
+            "method": method,
+            "url": url,
+            "status": status,
+            "headers": headers,
+            "body": body,
+            "body_json": body_json,
+        }.items()
+        if v is not None
+    }
+    return _call(lambda: _cli().post(f"/api/v1/breakpoints/pending/{pending_id}/resolve", payload))
+
+
+# ---------------------------------------------------------------- Programmable Scripts
+@mcp.tool()
+def script_add(
+    match: str,
+    code: str,
+    name: str | None = None,
+    lang: str = "python",
+    enabled: bool = True,
+) -> str:
+    """Create a programmable Python script with `on_request(flow, ctx)`, `on_response(flow, ctx)`, or `on_ws(msg, flow, ctx)` hooks."""
+    return _call(
+        lambda: _cli().post(
+            "/api/v1/scripts",
+            {"match": match, "code": code, "name": name, "lang": lang, "enabled": enabled},
+        )
+    )
+
+
+@mcp.tool()
+def script_list() -> str:
+    """List programmable scripts with their detected hooks, hit counts, and last error."""
+    return _call(lambda: _cli().get("/api/v1/scripts"))
+
+
+@mcp.tool()
+def script_update(
+    script_id: str,
+    code: str | None = None,
+    match: str | None = None,
+    name: str | None = None,
+    enabled: bool | None = None,
+) -> str:
+    """Hot-reload and update a script's code, match condition, name, or enabled state."""
+    payload = {k: v for k, v in {"code": code, "match": match, "name": name, "enabled": enabled}.items() if v is not None}
+    return _call(lambda: _cli().patch(f"/api/v1/scripts/{script_id}", payload))
+
+
+@mcp.tool()
+def script_remove(script_id: str) -> str:
+    """Delete a programmable script."""
+    return _call(lambda: _cli().delete(f"/api/v1/scripts/{script_id}"))
+
+
+@mcp.tool()
+def script_logs(script_id: str | None = None, limit: int = 100) -> str:
+    """Read recent console logs emitted by scripts via `ctx.log(...)` or `print(...)`."""
+    return _call(lambda: _cli().get("/api/v1/scripts/logs", params={"script_id": script_id, "limit": limit}))
 
 
 def main() -> None:

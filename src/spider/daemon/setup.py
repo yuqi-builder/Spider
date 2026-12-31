@@ -429,6 +429,87 @@ def make_qr_svg(data: str) -> str:
     return buf.getvalue().decode("utf-8")
 
 
+# ---------------------------------------------------------------- iOS Simulator & Exec Env
+def ios_simulators() -> list[dict[str, str]]:
+    """List booted iOS Simulators on macOS via xcrun simctl."""
+    if sys.platform != "darwin" or not shutil.which("xcrun"):
+        return []
+    try:
+        res = subprocess.run(
+            ["xcrun", "simctl", "list", "devices", "booted", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if res.returncode != 0:
+            return []
+        import json
+
+        data = json.loads(res.stdout or "{}")
+        out: list[dict[str, str]] = []
+        for runtime, devs in (data.get("devices") or {}).items():
+            rt_name = runtime.rsplit(".", 1)[-1].replace("-", " ")
+            for d in devs or []:
+                if d.get("state") == "Booted":
+                    out.append(
+                        {
+                            "udid": str(d.get("udid") or ""),
+                            "name": str(d.get("name") or "iOS Simulator"),
+                            "runtime": rt_name,
+                        }
+                    )
+        return out
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def ios_sim_install_cert(udid: str = "booted") -> dict[str, Any]:
+    """Install Spider root CA certificate into a booted iOS Simulator."""
+    if sys.platform != "darwin" or not shutil.which("xcrun"):
+        raise RuntimeError("xcrun simctl is only available on macOS with Xcode Command Line Tools")
+    src = config.ca_cert_path()
+    if not src.exists():
+        raise RuntimeError("CA certificate not generated yet (start Spider first)")
+    target = (udid or "booted").strip()
+    res = subprocess.run(
+        ["xcrun", "simctl", "keychain", target, "add-root-cert", str(src)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "").strip() or "xcrun simctl add-root-cert failed")
+    return {"installed": True, "udid": target, "cert": str(src)}
+
+
+def build_exec_env(
+    proxy_port: int = config.DEFAULT_PROXY_PORT,
+    proxy_host: str = "127.0.0.1",
+    *,
+    session: str | None = None,
+) -> dict[str, str]:
+    """Build environment variables for Node.js, Python, Go, Ruby, Rust, and cURL traffic capture."""
+    host = "127.0.0.1" if proxy_host in ("0.0.0.0", "::", "") else proxy_host
+    auth = f"{session}:@" if session else ""
+    proxy_url = f"http://{auth}{host}:{proxy_port}"
+    cert = str(config.ca_cert_path())
+    return {
+        "HTTP_PROXY": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "ALL_PROXY": proxy_url,
+        "http_proxy": proxy_url,
+        "https_proxy": proxy_url,
+        "SSL_CERT_FILE": cert,
+        "REQUESTS_CA_BUNDLE": cert,
+        "CURL_CA_BUNDLE": cert,
+        "NODE_EXTRA_CA_CERTS": cert,
+        "NODE_USE_ENV_PROXY": "1",
+        "GLOBAL_AGENT_HTTP_PROXY": proxy_url,
+    }
+
+
 # ---------------------------------------------------------------- read-only phone cert portal
 def create_cert_portal_app(proxy_port: int) -> Starlette:
     """Minimal read-only LAN server exclusively for mobile CA certificate download."""

@@ -18,7 +18,7 @@ import typer
 import yaml
 
 from .. import __version__, config
-from ..daemon.setup import install_cert
+from ..daemon.setup import build_exec_env, install_cert, ios_sim_install_cert, ios_simulators
 from ..rulebuild import (
     YAML_SCHEMA_EXAMPLE,
     build_rule,
@@ -48,9 +48,13 @@ baseline_app = typer.Typer(help="Record and manage background traffic baseline f
 settings_app = typer.Typer(help="View and update Spider runtime settings.", no_args_is_help=True)
 session_app = typer.Typer(help="Manage logical multi-agent sessions.", no_args_is_help=True)
 record_app = typer.Typer(help="Toggle flow recording on or off.", no_args_is_help=True)
+bp_app = typer.Typer(help="Manage interactive breakpoints and resolve paused traffic.", no_args_is_help=True)
+script_app = typer.Typer(help="Manage programmable Python scripts (on_request/on_response/on_ws).", no_args_is_help=True)
 
 app.add_typer(flows_app, name="flows")
 app.add_typer(mock_app, name="mock")
+app.add_typer(bp_app, name="bp")
+app.add_typer(script_app, name="script")
 app.add_typer(cert_app, name="cert")
 app.add_typer(sysproxy_app, name="sysproxy")
 app.add_typer(mark_app, name="mark")
@@ -327,6 +331,66 @@ def cert_install():
     out.emit(res, lambda d: f"Trusted CA cert ({d['store']}): {d['cert']}")
 
 
+@cert_app.command("install-ios-sim")
+def cert_install_ios_sim(
+    udid: Annotated[str, typer.Option("--udid", help="Simulator UDID (default: booted).")] = "booted",
+):
+    """Install Spider root CA certificate into a booted macOS iOS Simulator."""
+    try:
+        res = ios_sim_install_cert(udid)
+    except RuntimeError as e:
+        out.fail(SpiderError("IOS_SIM_FAILED", str(e)))
+    out.emit(res, lambda d: f"Installed CA cert into iOS Simulator ({d['udid']}): {d['cert']}")
+
+
+@cert_app.command("ios-sims")
+def cert_ios_sims():
+    """List booted iOS Simulators on macOS."""
+    sims = ios_simulators()
+    out.emit(
+        {"simulators": sims},
+        lambda d: out.table([[s["udid"], s["name"], s["runtime"]] for s in d["simulators"]], ["UDID", "NAME", "RUNTIME"])
+        if d["simulators"]
+        else "No booted iOS Simulators found.",
+    )
+
+
+# ---------------------------------------------------------------- automatic env & exec
+@app.command("env")
+def env_cmd(
+    session: Annotated[str | None, typer.Option("--session", "-s", help="Tag traffic with Spider session.")] = None,
+    port: Annotated[int | None, typer.Option("--port", "-p")] = None,
+):
+    """Print shell export commands to route Node.js/Python/Go/Ruby/cURL through Spider (use: eval $(spider env))."""
+    rt = config.read_runtime() or {}
+    p = port or int(rt.get("proxy_port") or config.DEFAULT_PROXY_PORT)
+    env_map = build_exec_env(p, session=session)
+    import shlex
+
+    lines = [f"export {k}={shlex.quote(v)}" for k, v in env_map.items()]
+    out.emit({"env": env_map, "shell": "\n".join(lines)}, lambda d: d["shell"])
+
+
+@app.command("exec", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def exec_cmd(
+    ctx: typer.Context,
+    session: Annotated[str | None, typer.Option("--session", "-s", help="Tag traffic with Spider session.")] = None,
+    port: Annotated[int | None, typer.Option("--port", "-p")] = None,
+):
+    """Run any command with Spider HTTP/HTTPS proxy & CA cert env vars pre-configured (Node/Python/Go/cURL)."""
+    cmd = list(ctx.args)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        out.fail(SpiderError("INVALID_ARGS", "provide a command after --, e.g. `spider exec -- curl https://httpbin.org/get`"))
+    rt = config.read_runtime() or {}
+    p = port or int(rt.get("proxy_port") or config.DEFAULT_PROXY_PORT)
+    env = dict(os.environ)
+    env.update(build_exec_env(p, session=session))
+    res = subprocess.run(cmd, env=env)
+    raise SystemExit(res.returncode)
+
+
 # ---------------------------------------------------------------- sysproxy
 @sysproxy_app.command("on")
 def sysproxy_on(
@@ -388,6 +452,12 @@ def settings_show():
 @settings_app.command("set")
 def settings_set(
     recording: Annotated[bool | None, typer.Option("--recording/--no-recording", help="Toggle recording.")] = None,
+    no_caching: Annotated[bool | None, typer.Option("--no-caching/--allow-caching", help="Strip/override HTTP cache headers.")] = None,
+    local_capture: Annotated[bool | None, typer.Option("--local-capture/--no-local-capture", help="Transparent capture of local apps ignoring proxy settings.")] = None,
+    local_capture_app: Annotated[list[str] | None, typer.Option("--local-capture-app", help="Restrict local capture to specific app names.")] = None,
+    socks_port: Annotated[int | None, typer.Option("--socks-port", help="SOCKS5 proxy port (0 to disable, e.g. 8889).")] = None,
+    tls_keylog: Annotated[str | None, typer.Option("--tls-keylog", help="Path to write SSLKEYLOGFILE for Wireshark ('' to disable).")] = None,
+    client_certs: Annotated[str | None, typer.Option("--client-certs", help="Path to client certificate PEM/dir for mTLS ('' to disable).")] = None,
     upstream: Annotated[
         str | None, typer.Option("--upstream", help="Upstream HTTP/HTTPS proxy URL, e.g. http://127.0.0.1:7890 ('' to disable).")
     ] = None,
@@ -418,6 +488,18 @@ def settings_set(
     patch: dict[str, Any] = {}
     if recording is not None:
         patch["recording"] = recording
+    if no_caching is not None:
+        patch["no_caching"] = no_caching
+    if local_capture is not None:
+        patch["local_capture"] = local_capture
+    if local_capture_app is not None:
+        patch["local_capture_apps"] = [x for x in local_capture_app if x]
+    if socks_port is not None:
+        patch["socks_port"] = socks_port
+    if tls_keylog is not None:
+        patch["tls_keylog_path"] = tls_keylog
+    if client_certs is not None:
+        patch["client_certs"] = client_certs
     if upstream is not None:
         patch["upstream_proxy"] = upstream
     if upstream_auth is not None:
@@ -1218,6 +1300,200 @@ def mock_schema():
         },
     }
     out.emit(info, lambda d: d["yaml_example"])
+
+
+@flows_app.command("compose")
+def flows_compose(
+    url: Annotated[str | None, typer.Argument(help="Target URL (or omit if using --curl).")] = None,
+    method: Annotated[str, typer.Option("--method", "-X", help="HTTP method.")] = "GET",
+    header: Annotated[list[str] | None, typer.Option("--header", "-H", help="Header 'K: V' (repeatable).")] = None,
+    body: Annotated[str | None, typer.Option("--body", help="Body string or @file.")] = None,
+    body_json: Annotated[str | None, typer.Option("--body-json", help="JSON body string or @file.")] = None,
+    curl_cmd: Annotated[str | None, typer.Option("--curl", help="Import and send a cURL command.")] = None,
+    session: Annotated[str | None, typer.Option("--session", "-s")] = None,
+):
+    """Compose and send a new HTTP/HTTPS request through Spider."""
+    payload: dict[str, Any] = {}
+    if curl_cmd:
+        payload["curl"] = curl_cmd
+    if url:
+        payload["url"] = url
+        payload["method"] = method.upper()
+    if header:
+        payload["headers"] = parse_kv(header)
+    if body is not None:
+        payload["body"] = read_at(body)
+    if body_json is not None:
+        payload["body_json"] = parse_json_arg(body_json)
+    if session:
+        payload["session"] = session
+    data = _run(lambda: _client().post("/api/v1/flows/compose", payload, timeout=35))
+    out.emit(
+        data,
+        lambda d: f"Composed -> HTTP {d['status']} ({d['size']}B)"
+        + (f" [flow {d['flow']['id']}]" if d.get("flow") else ""),
+    )
+
+
+@flows_app.command("codegen")
+def flows_codegen(
+    flow_id: Annotated[str, typer.Argument(help="Flow ID, e.g. f12.")],
+    lang: Annotated[str, typer.Option("--lang", "-l", help="Target language: curl, python_httpx, python_requests, js_fetch, node_axios, go, swift, kotlin, rust, http_raw.")] = "python_httpx",
+):
+    """Generate code snippet for a captured flow in 10+ languages."""
+    data = _run(lambda: _client().get(f"/api/v1/flows/{flow_id}/codegen", params={"lang": lang}))
+    out.emit(data, lambda d: d["code"])
+
+
+@flows_app.command("export-openapi")
+def flows_export_openapi(
+    output_file: Annotated[Path | None, typer.Option("-o", "--output", help="Write OpenAPI 3.0 YAML/JSON to file.")] = None,
+    fmt: Annotated[str, typer.Option("--format", help="yaml or json")] = "yaml",
+    host: Annotated[str | None, typer.Option("--host")] = None,
+    session: Annotated[str | None, typer.Option("--session", "-s")] = None,
+    title: Annotated[str, typer.Option("--title")] = "Spider Captured API",
+):
+    """Export captured flows as an OpenAPI 3.0 specification."""
+    text = _run(
+        lambda: _client().get_text(
+            "/api/v1/flows/export.openapi",
+            params={"format": fmt, "host": host, "session": session, "title": title},
+        )
+    )
+    if output_file:
+        output_file.write_text(text)
+        out.emit({"exported": str(output_file), "format": fmt}, lambda d: f"Exported OpenAPI ({d['format']}) to {d['exported']}")
+    else:
+        print(text, end="")
+
+
+# ---------------------------------------------------------------- breakpoints
+@bp_app.command("add")
+def bp_add(
+    match: Annotated[str, typer.Argument(help="Match pattern, e.g. 'POST */api/orders'.")],
+    on_request: Annotated[bool, typer.Option("--request/--no-request", help="Pause on request.")] = True,
+    on_response: Annotated[bool, typer.Option("--response/--no-response", help="Pause on response.")] = False,
+    name: Annotated[str | None, typer.Option("--name", "-n")] = None,
+):
+    """Create a breakpoint rule."""
+    data = _run(
+        lambda: _client().post(
+            "/api/v1/breakpoints",
+            {"match": match, "on_request": on_request, "on_response": on_response, "name": name},
+        )
+    )
+    out.emit(data, lambda d: f"Created breakpoint {d['id']}: {d['match_spec']} (req={d['on_request']}, resp={d['on_response']})")
+
+
+@bp_app.command("list")
+def bp_list():
+    """List breakpoint rules."""
+    data = _run(lambda: _client().get("/api/v1/breakpoints"))
+    out.emit(
+        data,
+        lambda d: out.table(
+            [[r["id"], "ON" if r["enabled"] else "OFF", r["match_spec"], f"req={r['on_request']} resp={r['on_response']}", r["hits"]] for r in d["items"]],
+            ["ID", "STATE", "MATCH", "PHASES", "HITS"],
+        ),
+    )
+
+
+@bp_app.command("pending")
+def bp_pending():
+    """List currently paused flows waiting at a breakpoint."""
+    data = _run(lambda: _client().get("/api/v1/breakpoints/pending"))
+    out.emit(
+        data,
+        lambda d: out.table(
+            [[p["id"], p["breakpoint_id"], p["phase"], p["request"]["method"], p["request"]["url"]] for p in d["items"]],
+            ["PENDING_ID", "BP_ID", "PHASE", "METHOD", "URL"],
+        )
+        if d["items"]
+        else "No pending breakpoints.",
+    )
+
+
+@bp_app.command("resolve")
+def bp_resolve(
+    pending_id: Annotated[str, typer.Argument(help="Pending breakpoint ID, e.g. p1.")],
+    action: Annotated[str, typer.Option("--action", "-a", help="continue | original | drop | abort")] = "continue",
+    status_code: Annotated[int | None, typer.Option("--status")] = None,
+    body: Annotated[str | None, typer.Option("--body")] = None,
+    body_json: Annotated[str | None, typer.Option("--body-json")] = None,
+    header: Annotated[list[str] | None, typer.Option("--header", "-H")] = None,
+):
+    """Resume, edit, drop, or abort a paused flow at a breakpoint."""
+    payload: dict[str, Any] = {"action": action}
+    if status_code is not None:
+        payload["status"] = status_code
+    if body is not None:
+        payload["body"] = read_at(body)
+    if body_json is not None:
+        payload["body_json"] = parse_json_arg(body_json)
+    if header:
+        payload["headers"] = parse_kv(header)
+    data = _run(lambda: _client().post(f"/api/v1/breakpoints/pending/{pending_id}/resolve", payload))
+    out.emit(data, lambda d: f"Resolved {d['id']} ({d['action']}).")
+
+
+@bp_app.command("rm")
+def bp_rm(bp_id: Annotated[str, typer.Argument(help="Breakpoint ID, e.g. bp1.")]):
+    """Delete a breakpoint rule."""
+    data = _run(lambda: _client().delete(f"/api/v1/breakpoints/{bp_id}"))
+    out.emit(data, lambda d: f"Deleted breakpoint {d['id']}.")
+
+
+# ---------------------------------------------------------------- scripts
+@script_app.command("add")
+def script_add(
+    match: Annotated[str, typer.Argument(help="Match pattern, e.g. '*://api.example.com/*'.")],
+    file: Annotated[Path | None, typer.Option("--file", "-f", help="Path to Python script file.")] = None,
+    code: Annotated[str | None, typer.Option("--code", "-c", help="Inline Python code.")] = None,
+    name: Annotated[str | None, typer.Option("--name", "-n")] = None,
+    lang: Annotated[str, typer.Option("--lang", help="Script language (default: python).")] = "python",
+):
+    """Create a programmable script rule."""
+    src_code = file.read_text() if file else (code or "")
+    if not src_code.strip():
+        out.fail(SpiderError("INVALID_ARGS", "provide --file or --code"))
+    data = _run(
+        lambda: _client().post("/api/v1/scripts", {"match": match, "code": src_code, "name": name, "lang": lang})
+    )
+    out.emit(data, lambda d: f"Created script {d['id']} ({d['name']}) hooks={d.get('detected_hooks')}")
+
+
+@script_app.command("list")
+def script_list():
+    """List scripts."""
+    data = _run(lambda: _client().get("/api/v1/scripts"))
+    out.emit(
+        data,
+        lambda d: out.table(
+            [[s["id"], "ON" if s["enabled"] else "OFF", s["name"], s["lang"], s["match_spec"], ",".join(s.get("detected_hooks") or []), s["hits"]] for s in d["items"]],
+            ["ID", "STATE", "NAME", "LANG", "MATCH", "HOOKS", "HITS"],
+        ),
+    )
+
+
+@script_app.command("logs")
+def script_logs(
+    script_id: Annotated[str | None, typer.Option("--script", "-s")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n")] = 50,
+):
+    """Show script console logs."""
+    data = _run(lambda: _client().get("/api/v1/scripts/logs", params={"script_id": script_id, "limit": limit}))
+    out.emit(
+        data,
+        lambda d: "\n".join(f"[{x['script_id']}] {x['level'].upper()}: {x['message']}" for x in d["items"])
+        or "No script logs.",
+    )
+
+
+@script_app.command("rm")
+def script_rm(script_id: Annotated[str, typer.Argument(help="Script ID, e.g. s1.")]):
+    """Delete a script."""
+    data = _run(lambda: _client().delete(f"/api/v1/scripts/{script_id}"))
+    out.emit(data, lambda d: f"Deleted script {d['id']}.")
 
 
 def _hoist_global_flags(argv: list[str]) -> list[str]:

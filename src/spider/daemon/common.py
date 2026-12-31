@@ -8,7 +8,17 @@ import json
 import time
 from typing import Any
 
-from .analysis import infer_shape, parse_sse_events, redact_body_bytes, redact_headers
+from .analysis import (
+    infer_shape,
+    parse_graphql_request,
+    parse_multipart_body,
+    parse_query_params,
+    parse_request_cookies,
+    parse_response_cookies,
+    parse_sse_events,
+    redact_body_bytes,
+    redact_headers,
+)
 from .patch import PatchError, get_path
 from .rules import glob_match, parse_match_spec, url_matches
 
@@ -206,15 +216,25 @@ def flow_detail(
         req: dict[str, Any] = {}
         if headers:
             req["headers"] = req_h
+            req["cookies"] = parse_request_cookies(req_h)
+            req["query_params"] = parse_query_params(d.get("query"))
         if body:
             req_ct = header_value(req_h, "content-type")
-            req["body"] = body_view(_read("req", req_ct), req_ct, max_bytes)
+            req_raw = _read("req", req_ct)
+            req["body"] = body_view(req_raw, req_ct, max_bytes)
+            mp = parse_multipart_body(req_raw, req_ct)
+            if mp is not None:
+                req["multipart"] = mp
+            gql = parse_graphql_request(req_raw, req_ct, d.get("path") or "")
+            if gql is not None:
+                req["graphql"] = gql
         if req:
             base["request"] = req
     if side in ("both", "resp"):
         resp: dict[str, Any] = {}
         if headers:
             resp["headers"] = resp_h
+            resp["cookies"] = parse_response_cookies(resp_h)
         if body:
             resp["body"] = body_view(_read("resp", d.get("content_type")), d.get("content_type"), max_bytes)
         if resp:

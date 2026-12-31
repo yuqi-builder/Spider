@@ -18,8 +18,10 @@ from mitmproxy.tools.dump import DumpMaster
 from .. import config
 from .addon import SpiderAddon
 from .api import AppState, create_app
+from .breakpoints import BreakpointManager
 from .common import EventBus
 from .rules import RuleEngine
+from .scripts import ScriptEngine
 from .settings import SettingsManager, validate_upstream_not_self
 from .setup import create_cert_portal_app, detect_lan_ip
 from .store import Store
@@ -31,6 +33,31 @@ def _build_proxy_mode(listen_host: str, port: int, upstream_url: str = "") -> st
     if upstream_url:
         return f"upstream:{upstream_url}@{listen_host}:{port}"
     return f"regular@{listen_host}:{port}"
+
+
+def build_proxy_modes(listen_host: str, port: int, settings_data: dict) -> list[str]:
+    """Build complete list of mitmproxy mode specs (primary + optional SOCKS5 + Reverse + Local Capture)."""
+    upstream_url = str(settings_data.get("upstream_proxy") or "").strip()
+    modes = [_build_proxy_mode(listen_host, port, upstream_url)]
+
+    socks_port = int(settings_data.get("socks_port") or 0)
+    if socks_port > 0:
+        modes.append(f"socks5@{listen_host}:{socks_port}")
+
+    for rp in settings_data.get("reverse_proxies") or []:
+        if not rp.get("enabled", True):
+            continue
+        lh = rp.get("listen_host") or "127.0.0.1"
+        lp = int(rp.get("listen_port") or 0)
+        target = str(rp.get("target") or "").strip()
+        if lp > 0 and target:
+            modes.append(f"reverse:{target}@{lh}:{lp}")
+
+    if settings_data.get("local_capture"):
+        apps = [a.strip() for a in (settings_data.get("local_capture_apps") or []) if a.strip()]
+        modes.append(f"local:{','.join(apps)}" if apps else "local")
+
+    return modes
 
 
 def _write_runtime(proxy_host: str, proxy_port: int, api_port: int) -> None:
@@ -53,15 +80,32 @@ async def run(args: argparse.Namespace) -> None:
     store = Store()
     store.cleanup_orphan_bodies()
     engine = RuleEngine(store, on_change=lambda kind, rule: bus.publish("rule", {"kind": kind, "rule": rule}))
+    breakpoints = BreakpointManager(store, on_change=lambda ev, payload: bus.publish(ev, payload))
+    scripts = ScriptEngine(store, on_event=lambda ev, payload: bus.publish(ev, payload))
     token = config.get_or_create_token()
 
     master: DumpMaster | None = None
 
-    def on_settings_change(_snap: dict) -> None:
+    def _apply_tls_env(snap: dict) -> None:
+        kl = str(snap.get("tls_keylog_path") or "").strip()
+        if kl:
+            os.environ["SSLKEYLOGFILE"] = str(os.path.expanduser(kl))
+        elif "SSLKEYLOGFILE" in os.environ and not kl:
+            os.environ.pop("SSLKEYLOGFILE", None)
+
+    def on_settings_change(snap: dict) -> None:
+        _apply_tls_env(snap)
         if master is not None:
-            master.options.update(ignore_hosts=settings.mitm_ignore_hosts())
+            upd: dict = {"ignore_hosts": settings.mitm_ignore_hosts()}
+            cc = str(snap.get("client_certs") or "").strip()
+            upd["client_certs"] = str(os.path.expanduser(cc)) if cc else None
+            try:
+                master.options.update(**upd)
+            except Exception as exc:
+                log.warning("failed updating mitmproxy options: %s", exc)
 
     settings = SettingsManager(on_change=on_settings_change)
+    _apply_tls_env(settings.get())
     if args.upstream is not None or args.upstream_auth is not None:
         patch: dict[str, str] = {}
         if args.upstream is not None:
@@ -89,13 +133,15 @@ async def run(args: argparse.Namespace) -> None:
         log.warning("ignoring invalid saved upstream_proxy: %s", exc)
         upstream_url, upstream_auth = "", None
 
-    initial_mode = _build_proxy_mode(initial_host, args.port, upstream_url)
+    initial_modes = build_proxy_modes(initial_host, args.port, settings.get())
+    init_cc = str(settings.get().get("client_certs") or "").strip()
     opts = Options(
         listen_host=initial_host,
         listen_port=args.port,
-        mode=[initial_mode],
+        mode=initial_modes,
         confdir=str(config.certs_dir()),
         ignore_hosts=settings.mitm_ignore_hosts(),
+        client_certs=str(os.path.expanduser(init_cc)) if init_cc else None,
     )
     master = DumpMaster(opts, loop=loop, with_termlog=False, with_dumper=False)
     master.options.update(
@@ -103,7 +149,16 @@ async def run(args: argparse.Namespace) -> None:
         connection_strategy="lazy",
         upstream_auth=upstream_auth,
     )
-    master.addons.add(SpiderAddon(store, engine, bus, settings=settings))
+    master.addons.add(
+        SpiderAddon(
+            store,
+            engine,
+            bus,
+            settings=settings,
+            breakpoints=breakpoints,
+            scripts=scripts,
+        )
+    )
 
     cert_port = args.cert_port
     if cert_port is None:
@@ -111,16 +166,17 @@ async def run(args: argparse.Namespace) -> None:
 
     async def apply_proxy_mode(listen_host: str | None = None) -> str:
         host = listen_host or state.proxy_host
+        snap = settings.get()
         up_url, up_auth = settings.effective_upstream()
         validate_upstream_not_self(up_url, args.port, extra_hosts=(detect_lan_ip(),))
-        mode_spec = _build_proxy_mode(host, args.port, up_url)
-        master.options.update(listen_host=host, mode=[mode_spec], upstream_auth=up_auth)
+        mode_specs = build_proxy_modes(host, args.port, snap)
+        master.options.update(listen_host=host, mode=mode_specs, upstream_auth=up_auth)
         ps = master.addons.get("proxyserver")
         if ps is not None:
-            await ps.servers.update([ProxyMode.parse(mode_spec)])
+            await ps.servers.update([ProxyMode.parse(m) for m in mode_specs])
         state.proxy_host = host
         _write_runtime(host, args.port, args.api_port)
-        log.info("proxy mode active: %s (upstream=%s)", mode_spec, up_url or "direct")
+        log.info("proxy modes active: %s (upstream=%s)", mode_specs, up_url or "direct")
         return host
 
     async def switch_lan(enabled: bool) -> str:
@@ -135,6 +191,7 @@ async def run(args: argparse.Namespace) -> None:
         if stopping:
             return
         stopping = True
+        breakpoints.resolve_all("original")
         server.should_exit = True
         if cert_server is not None:
             cert_server.should_exit = True
@@ -146,6 +203,8 @@ async def run(args: argparse.Namespace) -> None:
         bus=bus,
         token=token,
         settings=settings,
+        breakpoints=breakpoints,
+        scripts=scripts,
         proxy_host=initial_host,
         proxy_port=args.port,
         api_host=config.DEFAULT_HOST,

@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f6f7f9;
+  --bg-surface: #fafafa;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eff1f5;
+  --bg-selected: #eef2ff;
+  --border-subtle: #e5e7eb;
+  --border-strong: #d1d5db;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0d0f14;
+  --bg-sidebar: #11141b;
+  --bg-surface: #141821;
+  --bg-elevated: #181c26;
+  --bg-hover: #1e2432;
+  --bg-selected: rgba(99, 102, 241, 0.18);
+  --border-subtle: #222836;
+  --border-strong: #2f374a;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono,
+code,
+pre {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek macOS scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.25);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.45);
+}
+
+/* CodeMirror polish */
+.cm-editor {
+  height: 100%;
+  font-size: 12px;
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  outline: none !important;
+}
+.cm-editor .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+}
+.cm-editor.cm-focused {
+  outline: none !important;
+}
+[data-theme="light"] .cm-editor {
+  background: var(--bg-canvas);
+}
+[data-theme="light"] .cm-gutters {
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+/* New flow row pulse */
+@keyframes rowFlash {
+  0% {
+    background-color: rgba(99, 102, 241, 0.22);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.animate-row-flash {
+  animation: rowFlash 1.2s ease-out;
+}
+
+/* Split resizer */
+.split-handle-x {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+  position: relative;
+}
+.split-handle-x::after {
+  content: "";
+  position: absolute;
+  inset: 0 1px;
+  background: var(--border-subtle);
+  transition: background-color 120ms ease;
+}
+.split-handle-x:hover::after,
+.split-handle-x.dragging::after {
+  background: var(--accent);
+}
+
+.split-handle-y {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  flex-shrink: 0;
+  position: relative;
+}
+.split-handle-y::after {
+  content: "";
+  position: absolute;
+  inset: 1px 0;
+  background: var(--border-subtle);
+  transition: background-color 120ms ease;
+}
+.split-handle-y:hover::after,
+.split-handle-y.dragging::after {
+  background: var(--accent);
+}

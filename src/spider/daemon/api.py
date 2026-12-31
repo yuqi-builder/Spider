@@ -25,6 +25,9 @@ from .. import __version__, config
 from ..rulebuild import rule_to_yaml_obj, rules_from_yaml
 from . import setup as setup_mod
 from .analysis import diff_flows, evaluate_assertions, flow_to_curl, flows_to_har, import_har_entries
+from .breakpoints import BreakpointManager
+from .codegen import LANGUAGES as CODEGEN_LANGUAGES
+from .codegen import generate_code, parse_curl_command
 from .common import (
     EventBus,
     build_url,
@@ -35,8 +38,10 @@ from .common import (
     sql_filters,
     summary,
 )
+from .openapi import flows_to_openapi
 from .rules import RuleEngine, RuleError
-from .settings import SettingsManager, parse_upstream_proxy, validate_upstream_not_self
+from .scripts import SCRIPT_TEMPLATES, ScriptEngine
+from .settings import THROTTLE_PRESETS, SettingsManager, parse_upstream_proxy, validate_upstream_not_self
 from .store import Store
 
 
@@ -67,6 +72,8 @@ class AppState:
     bus: EventBus
     token: str
     settings: SettingsManager = field(default_factory=SettingsManager)
+    breakpoints: BreakpointManager | None = None
+    scripts: ScriptEngine | None = None
     proxy_host: str = config.DEFAULT_HOST
     proxy_port: int = config.DEFAULT_PROXY_PORT
     api_host: str = config.DEFAULT_HOST
@@ -98,6 +105,8 @@ def _int(v: Any, default: int) -> int:
 
 def create_app(state: AppState) -> Starlette:
     store, engine, bus, settings = state.store, state.engine, state.bus, state.settings
+    breakpoints = state.breakpoints or BreakpointManager(store, on_change=lambda ev, p: bus.publish(ev, p))
+    scripts = state.scripts or ScriptEngine(store, on_event=lambda ev, p: bus.publish(ev, p))
 
     def _effective_redact(qp) -> tuple[bool, list[str], list[str]]:
         s = settings.get()
@@ -131,7 +140,20 @@ def create_app(state: AppState) -> Starlette:
                 "uptime_s": round(time.time() - state.started_at),
                 "flows": store.count_flows(),
                 "rules": {"total": len(engine.rules), "active": engine.active_count()},
+                "breakpoints": {
+                    "total": len(breakpoints.rules),
+                    "enabled": sum(1 for r in breakpoints.rules.values() if r["enabled"]),
+                    "pending": len(breakpoints.list_pending()),
+                },
+                "scripts": {
+                    "total": len(scripts.scripts),
+                    "enabled": sum(1 for r in scripts.scripts.values() if r["enabled"]),
+                },
                 "recording": s["recording"],
+                "no_caching": bool(s.get("no_caching")),
+                "local_capture": bool(s.get("local_capture")),
+                "socks_port": int(s.get("socks_port") or 0),
+                "throttle_enabled": bool((s.get("throttle") or {}).get("enabled")),
                 "redact": s["redact"],
                 "upstream_proxy": s.get("upstream_proxy") or "",
                 "active_session": s["active_session"],
@@ -166,23 +188,23 @@ def create_app(state: AppState) -> Starlette:
             updated = settings.update(payload)
         except ValueError as e:
             return err("BAD_REQUEST", str(e))
-        if (
-            updated.get("upstream_proxy") != prev.get("upstream_proxy")
-            or updated.get("upstream_auth") != prev.get("upstream_auth")
-        ) and state.reload_proxy_mode is not None:
+        mode_keys = (
+            "upstream_proxy",
+            "upstream_auth",
+            "local_capture",
+            "local_capture_apps",
+            "socks_port",
+            "reverse_proxies",
+        )
+        mode_changed = any(updated.get(k) != prev.get(k) for k in mode_keys)
+        if mode_changed and state.reload_proxy_mode is not None:
             try:
                 res = state.reload_proxy_mode()
                 if asyncio.iscoroutine(res):
                     await res
             except Exception as e:
-                # Roll back upstream on rebind failure
-                settings.update(
-                    {
-                        "upstream_proxy": prev.get("upstream_proxy", ""),
-                        "upstream_auth": prev.get("upstream_auth", ""),
-                    }
-                )
-                return err("UPSTREAM_ERROR", f"failed to apply upstream proxy: {e}", 500)
+                settings.update({k: prev.get(k) for k in mode_keys if k in prev})
+                return err("PROXY_MODE_ERROR", f"failed to apply proxy mode settings: {e}", 500)
         if updated.get("max_flows"):
             await asyncio.to_thread(store.prune_flows, int(updated["max_flows"]))
         bus.publish("settings", updated)
@@ -397,6 +419,135 @@ def create_app(state: AppState) -> Starlette:
         if not row:
             return err("FLOW_NOT_FOUND", f"flow {fid} not found", 404)
         return JSONResponse({"id": fid, "curl": flow_to_curl(store, row, url_builder=build_url)})
+
+    async def flow_codegen(request: Request):
+        fid = request.path_params["id"]
+        row = store.get_flow(fid)
+        if not row:
+            return err("FLOW_NOT_FOUND", f"flow {fid} not found", 404)
+        lang = request.query_params.get("lang") or "curl"
+        d = dict(row)
+        req_headers = json.loads(d["req_headers"] or "[]")
+        body = store.read_body(row, "req")
+        try:
+            code = generate_code(
+                lang,
+                method=d["method"] or "GET",
+                url=build_url(d),
+                headers=req_headers,
+                body=body,
+                http_version=d.get("http_version") or "HTTP/1.1",
+            )
+        except ValueError as e:
+            return err("BAD_REQUEST", str(e))
+        return JSONResponse({"id": fid, "lang": lang, "code": code, "languages": CODEGEN_LANGUAGES})
+
+    async def codegen_languages(request: Request):
+        return JSONResponse({"languages": CODEGEN_LANGUAGES, "throttle_presets": THROTTLE_PRESETS})
+
+    async def flows_export_openapi(request: Request):
+        qp = request.query_params
+        try:
+            f = filters_from(qp)
+            where, params = sql_filters(f)
+        except ValueError as e:
+            return err("BAD_REQUEST", str(e))
+        limit = max(1, min(_int(qp.get("limit"), 500), 2000))
+        rows = store.query_flows_full(where, params, limit=limit, offset=0, order="ASC")
+        spec = flows_to_openapi(
+            store,
+            rows,
+            title=qp.get("title") or "Spider Captured API",
+            version=qp.get("version") or "1.0.0",
+        )
+        fmt = (qp.get("format") or "yaml").lower()
+        headers = {}
+        if fmt == "json":
+            if _bool(qp.get("download")):
+                headers["Content-Disposition"] = 'attachment; filename="spider-openapi.json"'
+            return Response(json.dumps(spec, ensure_ascii=False, indent=2), media_type="application/json", headers=headers)
+        if _bool(qp.get("download")):
+            headers["Content-Disposition"] = 'attachment; filename="spider-openapi.yaml"'
+        return Response(
+            yaml.safe_dump(spec, sort_keys=False, allow_unicode=True),
+            media_type="text/yaml; charset=utf-8",
+            headers=headers,
+        )
+
+    async def flows_parse_curl(request: Request):
+        payload = await read_json(request)
+        try:
+            parsed = parse_curl_command(str(payload.get("curl") or ""))
+        except ValueError as e:
+            return err("BAD_REQUEST", str(e))
+        return JSONResponse(parsed)
+
+    async def flows_compose(request: Request):
+        payload = await read_json(request)
+        if payload.get("curl") and not payload.get("url"):
+            try:
+                parsed = parse_curl_command(str(payload["curl"]))
+            except ValueError as e:
+                return err("BAD_REQUEST", str(e))
+            payload = {**parsed, **{k: v for k, v in payload.items() if k != "curl" and v is not None}}
+
+        method = str(payload.get("method") or "GET").upper()
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            return err("BAD_REQUEST", "url is required")
+        if "://" not in url:
+            url = "https://" + url
+
+        raw_h = payload.get("headers") or {}
+        if isinstance(raw_h, dict):
+            hdrs = {str(k): str(v) for k, v in raw_h.items() if str(k).strip()}
+        elif isinstance(raw_h, list):
+            hdrs = {str(k): str(v) for k, v in raw_h if str(k).strip()}
+        else:
+            return err("BAD_REQUEST", "headers must be an object or list of pairs")
+
+        if payload.get("session"):
+            hdrs["X-Spider-Session"] = str(payload["session"])
+
+        if "body_json" in payload and payload["body_json"] is not None:
+            content = json.dumps(payload["body_json"], ensure_ascii=False).encode("utf-8")
+            if not any(k.lower() == "content-type" for k in hdrs):
+                hdrs["Content-Type"] = "application/json; charset=utf-8"
+        elif payload.get("body") is not None:
+            content = str(payload["body"]).encode("utf-8")
+        else:
+            content = b""
+
+        proxy_url = f"http://127.0.0.1:{state.proxy_port}"
+        timeout = float(payload.get("timeout") or 30)
+        q = bus.subscribe()
+        new_flow: dict[str, Any] | None = None
+        try:
+            async with httpx.AsyncClient(proxy=proxy_url, verify=False, timeout=timeout) as client:
+                r = await client.request(method, url, headers=hdrs, content=content)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                try:
+                    ev, ev_data = await asyncio.wait_for(q.get(), timeout=max(0.05, deadline - time.monotonic()))
+                except TimeoutError:
+                    break
+                if ev == "flow" and ev_data.get("method") == method:
+                    new_flow = summary(ev_data)
+                    break
+        except httpx.HTTPError as e:
+            return err("COMPOSE_FAILED", f"compose request failed: {e}", 502)
+        finally:
+            bus.unsubscribe(q)
+
+        return JSONResponse(
+            {
+                "status": r.status_code,
+                "size": len(r.content),
+                "headers": [[k, v] for k, v in r.headers.multi_items()],
+                "mocked_by": r.headers.get("x-spider-mock"),
+                "flow": new_flow,
+            }
+        )
 
     async def flow_ws_messages(request: Request):
         fid = request.path_params["id"]
@@ -750,6 +901,81 @@ def create_app(state: AppState) -> Starlette:
         src = payload.get("source") or request.headers.get("x-spider-client", "api")
         return JSONResponse(engine.create(rule_payload, source=src), status_code=201)
 
+    # ------------------------------------------------------------ breakpoints
+    async def bp_list(request: Request):
+        items = breakpoints.list_rules()
+        return JSONResponse({"total": len(items), "items": items})
+
+    async def bp_create(request: Request):
+        payload = await read_json(request)
+        src = payload.pop("source", None) or request.headers.get("x-spider-client", "api")
+        return JSONResponse(breakpoints.create_rule(payload, source=src), status_code=201)
+
+    async def bp_clear(request: Request):
+        return JSONResponse({"deleted": breakpoints.clear_rules()})
+
+    async def bp_get(request: Request):
+        r = breakpoints.get_rule(request.path_params["id"])
+        if not r:
+            return err("BREAKPOINT_NOT_FOUND", f"breakpoint {request.path_params['id']} not found", 404)
+        return JSONResponse(r)
+
+    async def bp_update(request: Request):
+        payload = await read_json(request)
+        return JSONResponse(breakpoints.update_rule(request.path_params["id"], payload))
+
+    async def bp_delete(request: Request):
+        return JSONResponse(breakpoints.delete_rule(request.path_params["id"]))
+
+    async def bp_pending_list(request: Request):
+        items = breakpoints.list_pending()
+        return JSONResponse({"total": len(items), "items": items})
+
+    async def bp_pending_resolve(request: Request):
+        payload = await read_json(request)
+        return JSONResponse(breakpoints.resolve(request.path_params["id"], payload))
+
+    async def bp_pending_resolve_all(request: Request):
+        payload = await read_json(request)
+        action = str(payload.get("action") or "original")
+        return JSONResponse({"resolved": breakpoints.resolve_all(action)})
+
+    # ------------------------------------------------------------ scripts
+    async def scripts_list(request: Request):
+        items = scripts.list()
+        return JSONResponse({"total": len(items), "items": items})
+
+    async def scripts_create(request: Request):
+        payload = await read_json(request)
+        src = payload.pop("source", None) or request.headers.get("x-spider-client", "api")
+        return JSONResponse(scripts.create(payload, source=src), status_code=201)
+
+    async def scripts_templates(request: Request):
+        return JSONResponse({"templates": SCRIPT_TEMPLATES})
+
+    async def scripts_logs_get(request: Request):
+        sid = request.query_params.get("script_id")
+        limit = max(1, min(_int(request.query_params.get("limit"), 200), 1000))
+        items = scripts.get_logs(script_id=sid, limit=limit)
+        return JSONResponse({"total": len(items), "items": items})
+
+    async def scripts_logs_clear(request: Request):
+        sid = request.query_params.get("script_id")
+        return JSONResponse({"deleted": scripts.clear_logs(script_id=sid)})
+
+    async def script_get(request: Request):
+        s = scripts.get(request.path_params["id"])
+        if not s:
+            return err("SCRIPT_NOT_FOUND", f"script {request.path_params['id']} not found", 404)
+        return JSONResponse(s)
+
+    async def script_update(request: Request):
+        payload = await read_json(request)
+        return JSONResponse(scripts.update(request.path_params["id"], payload))
+
+    async def script_delete(request: Request):
+        return JSONResponse(scripts.delete(request.path_params["id"]))
+
     async def cert(request: Request):
         p = config.ca_cert_path()
         if not p.exists():
@@ -773,8 +999,19 @@ def create_app(state: AppState) -> Starlette:
                 "cert_url": cert_url,
                 "cert_path": str(config.ca_cert_path()),
                 "adb_devices": setup_mod.adb_devices(),
+                "ios_simulators": setup_mod.ios_simulators(),
+                "exec_env": setup_mod.build_exec_env(state.proxy_port, state.proxy_host),
             }
         )
+
+    async def setup_ios_sim_install(request: Request):
+        payload = await read_json(request)
+        udid = str(payload.get("udid") or "booted")
+        try:
+            res = await asyncio.to_thread(setup_mod.ios_sim_install_cert, udid)
+        except RuntimeError as e:
+            return err("IOS_SIM_FAILED", str(e))
+        return JSONResponse(res)
 
     async def setup_qr(request: Request):
         lan_ip = setup_mod.detect_lan_ip()
@@ -894,6 +1131,7 @@ def create_app(state: AppState) -> Starlette:
         Route("/api/v1/setup/cert-install", setup_cert_install, methods=["POST"]),
         Route("/api/v1/setup/adb/push-cert", setup_adb_push, methods=["POST"]),
         Route("/api/v1/setup/adb/reverse", setup_adb_reverse, methods=["POST"]),
+        Route("/api/v1/setup/ios-sim/install-cert", setup_ios_sim_install, methods=["POST"]),
         Route("/api/v1/setup/detect-upstream", setup_detect_upstream, methods=["GET"]),
         Route("/api/v1/fs/pick", fs_pick, methods=["POST"]),
         Route("/api/v1/fs/stat", fs_stat, methods=["POST"]),
@@ -902,13 +1140,35 @@ def create_app(state: AppState) -> Starlette:
         Route("/api/v1/flows/stream", flows_stream),
         Route("/api/v1/flows/wait", flows_wait, methods=["POST"]),
         Route("/api/v1/flows/diff", flows_diff_ep, methods=["GET"]),
+        Route("/api/v1/flows/compose", flows_compose, methods=["POST"]),
+        Route("/api/v1/flows/parse-curl", flows_parse_curl, methods=["POST"]),
+        Route("/api/v1/flows/codegen-languages", codegen_languages, methods=["GET"]),
         Route("/api/v1/flows/export.har", flows_export_har, methods=["GET"]),
         Route("/api/v1/flows/import.har", flows_import_har, methods=["POST"]),
+        Route("/api/v1/flows/export.openapi", flows_export_openapi, methods=["GET"]),
         Route("/api/v1/flows/{id}", flow_show),
         Route("/api/v1/flows/{id}/body", flow_body),
         Route("/api/v1/flows/{id}/curl", flow_curl),
+        Route("/api/v1/flows/{id}/codegen", flow_codegen),
         Route("/api/v1/flows/{id}/ws", flow_ws_messages),
         Route("/api/v1/flows/{id}/replay", flow_replay, methods=["POST"]),
+        Route("/api/v1/breakpoints", bp_list, methods=["GET"]),
+        Route("/api/v1/breakpoints", bp_create, methods=["POST"]),
+        Route("/api/v1/breakpoints", bp_clear, methods=["DELETE"]),
+        Route("/api/v1/breakpoints/pending", bp_pending_list, methods=["GET"]),
+        Route("/api/v1/breakpoints/pending/resolve-all", bp_pending_resolve_all, methods=["POST"]),
+        Route("/api/v1/breakpoints/pending/{id}/resolve", bp_pending_resolve, methods=["POST"]),
+        Route("/api/v1/breakpoints/{id}", bp_get, methods=["GET"]),
+        Route("/api/v1/breakpoints/{id}", bp_update, methods=["PATCH"]),
+        Route("/api/v1/breakpoints/{id}", bp_delete, methods=["DELETE"]),
+        Route("/api/v1/scripts", scripts_list, methods=["GET"]),
+        Route("/api/v1/scripts", scripts_create, methods=["POST"]),
+        Route("/api/v1/scripts/templates", scripts_templates, methods=["GET"]),
+        Route("/api/v1/scripts/logs", scripts_logs_get, methods=["GET"]),
+        Route("/api/v1/scripts/logs", scripts_logs_clear, methods=["DELETE"]),
+        Route("/api/v1/scripts/{id}", script_get, methods=["GET"]),
+        Route("/api/v1/scripts/{id}", script_update, methods=["PATCH"]),
+        Route("/api/v1/scripts/{id}", script_delete, methods=["DELETE"]),
         Route("/api/v1/rules", rules_list, methods=["GET"]),
         Route("/api/v1/rules", rules_create, methods=["POST"]),
         Route("/api/v1/rules", rules_clear, methods=["DELETE"]),

@@ -316,33 +316,52 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
 
     // Proxy menu (moves global controls off the sidebar into native macOS top bar!)
     let rec_i = MenuItem::with_id(app, "m_rec", "Toggle Recording", true, Some("CmdOrCtrl+Shift+R"))?;
+    let nocache_i = MenuItem::with_id(app, "m_nocache", "Toggle No Caching", true, None::<&str>)?;
     let lan_i = MenuItem::with_id(app, "m_lan", "Toggle LAN Access (Phone)", true, None::<&str>)?;
     let sys_i = MenuItem::with_id(app, "m_sysproxy", "Toggle System Proxy", true, None::<&str>)?;
+    let compose_i = MenuItem::with_id(app, "m_compose", "Compose New Request...", true, Some("CmdOrCtrl+Shift+N"))?;
     let copy_p_i = MenuItem::with_id(app, "m_copy_proxy", "Copy Proxy Address", true, None::<&str>)?;
-    let clear_f_i = MenuItem::with_id(app, "m_clear_flows", "Clear Captured Requests", true, Some("CmdOrCtrl+K"))?;
+    let clear_f_i = MenuItem::with_id(app, "m_clear_flows", "Clear Captured Requests", true, Some("CmdOrCtrl+Backspace"))?;
     let proxy_sub = Submenu::with_items(
         app,
         "Proxy",
         true,
         &[
             &rec_i,
+            &nocache_i,
             &lan_i,
             &sys_i,
             &PredefinedMenuItem::separator(app)?,
+            &compose_i,
             &copy_p_i,
             &clear_f_i,
         ],
     )?;
 
-    // Rules menu
+    // Rules & Tools menu
     let new_rule_i = MenuItem::with_id(app, "m_new_rule", "New Mock Rule...", true, Some("CmdOrCtrl+N"))?;
+    let bp_i = MenuItem::with_id(app, "m_breakpoints", "Breakpoints...", true, None::<&str>)?;
+    let scripts_i = MenuItem::with_id(app, "m_scripts", "Python Scripts...", true, None::<&str>)?;
     let disable_mocks_i = MenuItem::with_id(app, "m_disable_mocks", "Disable All Mocks", true, None::<&str>)?;
-    let rules_sub = Submenu::with_items(app, "Rules", true, &[&new_rule_i, &disable_mocks_i])?;
+    let rules_sub = Submenu::with_items(
+        app,
+        "Tools",
+        true,
+        &[
+            &new_rule_i,
+            &bp_i,
+            &scripts_i,
+            &PredefinedMenuItem::separator(app)?,
+            &disable_mocks_i,
+        ],
+    )?;
 
     // View menu
+    let cmd_i = MenuItem::with_id(app, "m_cmd", "Command Palette...", true, Some("CmdOrCtrl+K"))?;
     let sidebar_i = MenuItem::with_id(app, "m_sidebar", "Toggle Sidebar", true, Some("CmdOrCtrl+B"))?;
+    let layout_i = MenuItem::with_id(app, "m_layout", "Toggle Split / Stacked Layout", true, None::<&str>)?;
     let theme_i = MenuItem::with_id(app, "m_theme", "Toggle Light / Dark Theme", true, Some("CmdOrCtrl+Shift+L"))?;
-    let view_sub = Submenu::with_items(app, "View", true, &[&sidebar_i, &theme_i])?;
+    let view_sub = Submenu::with_items(app, "View", true, &[&cmd_i, &PredefinedMenuItem::separator(app)?, &sidebar_i, &layout_i, &theme_i])?;
 
     Menu::with_items(app, &[&app_sub, &edit_sub, &proxy_sub, &rules_sub, &view_sub])
 }
@@ -394,20 +413,38 @@ fn main() {
                     eval_ui(app, "window.__spiderMenu?.openPhone()");
                 }
                 "m_rec" => eval_ui(app, "window.__spiderMenu?.toggleRecording()"),
+                "m_nocache" => eval_ui(app, "window.__spiderMenu?.toggleNoCache()"),
                 "m_lan" => eval_ui(app, "window.__spiderMenu?.toggleLan()"),
                 "m_sysproxy" => eval_ui(app, "window.__spiderMenu?.toggleSysproxy()"),
+                "m_compose" => {
+                    show_main(app);
+                    eval_ui(app, "window.__spiderMenu?.openCompose()");
+                }
                 "m_copy_proxy" => eval_ui(app, "window.__spiderMenu?.copyProxy()"),
                 "m_clear_flows" => eval_ui(app, "window.__spiderMenu?.clearFlows()"),
                 "m_new_rule" => {
                     show_main(app);
                     eval_ui(app, "window.__spiderMenu?.newRule()");
                 }
+                "m_breakpoints" => {
+                    show_main(app);
+                    eval_ui(app, "window.__spiderMenu?.openBreakpoints()");
+                }
+                "m_scripts" => {
+                    show_main(app);
+                    eval_ui(app, "window.__spiderMenu?.openScripts()");
+                }
                 "m_disable_mocks" => {
                     thread::spawn(move || {
                         let _ = api_request(api_port, "DELETE", "/api/v1/rules?disable_only=1", None);
                     });
                 }
+                "m_cmd" => {
+                    show_main(app);
+                    eval_ui(app, "window.__spiderMenu?.openCommandPalette()");
+                }
                 "m_sidebar" => eval_ui(app, "window.__spiderMenu?.toggleSidebar()"),
+                "m_layout" => eval_ui(app, "window.__spiderMenu?.toggleLayout()"),
                 "m_theme" => eval_ui(app, "window.__spiderMenu?.toggleTheme()"),
                 "m_quit" => {
                     cleanup(&app.state::<DaemonState>());

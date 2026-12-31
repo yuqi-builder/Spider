@@ -18,8 +18,10 @@ build/
 .vscode/
 .idea/
 
-# Desktop (Tauri)
+# Desktop (Tauri) & Web UI
 desktop/node_modules/
+web/node_modules/
+*.tsbuildinfo
 desktop/src-tauri/target/
 desktop/src-tauri/binaries/
 build/

@@ -48,12 +48,14 @@ args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"
 ```
 
 <details>
-<summary>查看已暴露的 30+ MCP 工具与只读资源</summary>
+<summary>查看已暴露的 45+ MCP 工具与只读资源</summary>
 
-- **流量与断言**：`spider_status`、`flows_list`、`flows_show`、`flows_wait`、`flows_diff`、`flows_replay`、`flows_curl`、`flows_ws_messages`、`flows_assert`、`flows_clear`
+- **流量、构造、导出与断言**：`spider_status`、`flows_list`、`flows_show`、`flows_wait`、`flows_diff`、`flows_replay`、`flows_compose`、`flows_curl`、`flows_codegen`、`flows_export_openapi`、`flows_ws_messages`、`flows_assert`、`flows_clear`
 - **Mock / 改写 / 映射规则**：`mock_add`、`mock_show`、`mock_update`、`mock_from_flow`、`mock_list`、`mock_solo`、`mock_wait`、`mock_hits`、`mock_toggle`、`mock_remove`、`mock_batch`、`mock_load_yaml`、`mock_dump_yaml`
-- **标记、基线与配置**：`mark_create`、`mark_list`、`mark_delete`、`baseline_record`、`baseline_list`、`baseline_clear`、`settings_get`、`settings_update`
-- **只读资源**：`spider://status`、`spider://rules/active`、`spider://schema/yaml`
+- **交互式断点（Breakpoints）**：`breakpoint_add`、`breakpoint_list`、`breakpoint_toggle`、`breakpoint_remove`、`breakpoint_pending`、`breakpoint_resolve`
+- **可编程 Python 脚本（Scripts）**：`script_add`、`script_list`、`script_update`、`script_remove`、`script_logs`
+- **标记、基线与配置**：`mark_create`、`mark_list`、`baseline_record`、`baseline_clear`、`settings_get`、`settings_update`
+- **只读资源与官方 Skill**：`spider://status`、`spider://rules/active`、`spider://schema/yaml`，以及 [skills/spider/SKILL.md](skills/spider/SKILL.md)
 - **CLI 自发现**（不用 MCP 时）：执行 `spider --help --json` 或 `spider mock schema --json`
 
 </details>
@@ -62,24 +64,27 @@ args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"
 
 ## 核心特性
 
-- **HTTP / HTTPS / WebSocket / SSE 全协议捕获**：
-  - 本地 MITM 代理（默认 `:8888`），请求/响应元数据落盘 SQLite，大包体（>64KB）自动转存文件并按 `max_flows` 自动清理。
-  - 实时捕获 **WebSocket** 双向消息帧，自动解析 **SSE（`text/event-stream`）** 流式事件。
-  - **上游代理（Upstream Proxy）**：支持将流量继续转发给 **Clash / Mihomo / V2Ray / Surge / 公司 HTTP(S) 代理**，内置一键 **Detect Proxy** 自动探测、Basic 认证、防自环死循环校验与本机/内网直连白名单（`localhost` / `127.0.0.1` / `*.local`），和梯子彻底不打架。
-  - **运行时治理**：独立 `Recording` 录制开关（关录制但保持 Mock 生效）、**SSL Pass-through**（`ignore_hosts` 域名透传）、域名/路径黑白名单、排除静态资源、多 Session 会话隔离（`X-Spider-Session` / `Proxy-Authorization`）与敏感字段自动脱敏。
-- **8 种 Mock / 改写 / 映射规则动作**：
-  - `replace`（整体替换响应）、`patch`（真实 JSON 响应字段补丁 / `del()` / RFC 7386 Merge Patch）、`error`（HTTP/业务报错）、`fault`（延迟 / 超时 / 断连）、`rewrite`（改写上游请求头、Query、JSON 请求体或响应）、`map_remote`（转发重定向到目标服务）、`map_local`（映射到本地文件或目录，支持改完即生效、自动 MIME、`strip_prefix`、`index.html`、`fallback_to_remote` 回源与路径穿越防护）、`ws_mock`（替换/补丁/丢弃 WebSocket 帧）。
-  - 丰富的匹配条件：URL 通配符与正则（`re:` / `--url-regex`）、Query/Header 匹配、请求体匹配（`body_contains` / `body_json`）。
-  - 面向自动化测试：`times`、`ttl`（默认 `30m`）、`priority`、`--group`、`--session`、`--disabled`、`spider mock solo <id>`、`spider mock wait <id>` 与 YAML 批量导入导出。
-- **分析、对比、回放与断言验证**：
-  - **Flow Diff**（结构与字段对比）、**Replay / Edit & Replay**（一键/编辑重放）、**导出 cURL**、**HAR 1.2** 导入导出、JSON **`--shape`** 结构摘要。
-  - **声明式断言与基线**：`spider expect`（失败返回退出码 `5`）、时间点标记 `spider mark`、接口回归基线 `spider baseline`。
-- **全新双栏 Web 控制台（`http://127.0.0.1:9999`）与 Tauri 2 桌面客户端（`Spider.app`）**：
-  - **ChatGPT / Codex 风格双栏布局**：默认高对比度浅色界面（支持切换暗色主题）、可折叠侧边栏、**Tree** / **Seq** 双视图与实时新流量高亮、Headers 在 Body 上方、请求与响应体默认完整展开。
-  - **请求行右键菜单**：一键 `Mock This Request`、`Map Local...`、`Replay`、`Edit & Replay...`、`Copy as cURL`、`Diff with...`、`Copy URL`。
-  - **原生文件/目录选择器**：Map Local 支持直接点击 **Choose File...** / **Choose Folder...** 调起系统原生选择框并实时显示文件状态；Replace / Patch / WS / Edit & Replay 文本区均支持 **Load File...** 与 **Format JSON**。
-  - **手机即开即连**：桌面端默认开启 `0.0.0.0:8888` 局域网监听（支持运行时真 socket 热切换 `127.0.0.1` ↔ `0.0.0.0`），内置扫码下证书门户（`:9998`）及 USB Android ADB 一键推证书与反向代理。
-  - **原生桌面外壳（`desktop/`）**：Tauri 2 客户端内置 macOS 顶部原生菜单栏（`Spider / Edit / Proxy / Rules / View`）、系统托盘菜单、macOS/Windows 系统代理与 CA 证书安装辅助，退出时自动清理进程并恢复系统代理。
+- **多协议抓包与网络治理**：
+  - 本地 MITM 代理（默认 `:8888`），捕获 HTTP/1.1、HTTP/2、HTTPS、**WebSocket** 双向帧与 **SSE（`text/event-stream`）** 流式事件，元数据落盘 SQLite，大包体（>64KB）自动转存文件并按 `max_flows` 清理。
+  - **多模式代理引擎**：支持 **无代理透明抓包（Local Capture）**（基于 `mitmproxy local`，捕获忽略系统代理的应用/命令行）、**SOCKS5 代理监听**与 **Reverse Proxy 反向代理**，均支持运行时热切换。
+  - **上游代理串联（Upstream Proxy）**：串联 **Clash / Mihomo / V2Ray / Surge / 公司 HTTP(S) 代理**，一键 **Detect Proxy** 自动探测、Basic 鉴权、防自环校验与本机/内网直连白名单。
+  - **高级网络治理与安全**：**No Caching 一键禁缓存**、**DNS Spoofing 域名劫持**（保留原 `Host` 与 TLS SNI）、**Network Conditions 弱网节流与丢包模拟**（`4G`/`3G`/`Slow 3G`/`Poor Wi-Fi`/`EDGE`/自定义）、**局域网 Access Control（IP 白/黑名单）**、**SSL Pass-through**、域名/路径/静态资源过滤、**mTLS 客户端证书**、**TLS Key Logging（`SSLKEYLOGFILE`）**、多 Session 并发隔离与敏感字段自动脱敏。
+- **交互式断点与可编程 Python 脚本引擎**：
+  - **交互式 Breakpoint**：按规则实时暂停请求和/或响应，在 Web UI（内置 CodeMirror 编辑器）或无头 CLI（`spider bp`）/ MCP（`breakpoint_pending` / `breakpoint_resolve`）中直接修改 Method/URL/状态码/Headers/Body 后放行（`Apply & Execute` / `Continue Original` / `Abort 503` / `Drop`）。
+  - **可编程 Python 脚本（Scripts）**：支持 `on_request(flow, ctx)`、`on_response(flow, ctx)`、`on_ws(msg, flow, ctx)`，内置异步 `ctx.http`、跨请求共享状态 `ctx.shared`、5 个开箱模板、保存即热重载与实时 SSE Console 日志输出（`ctx.log` / `print`）。
+- **8 种声明式 Mock / 改写 / 映射规则动作**：
+  - `replace`、`patch`（JSON 路径补丁 / `del()` / RFC 7386 Merge Patch）、`error`、`fault`（延迟 / 超时 / 断连）、`rewrite`、`map_remote`、`map_local`（本地文件或目录，支持热生效、自动 MIME、`strip_prefix`、`index.html`、`fallback_to_remote`、路径穿越防护与原生文件/目录选择框）、`ws_mock`。
+  - 支持 URL 通配符与正则、Query/Header/请求体 JSON 匹配，以及 `times`、`ttl`、`priority`、`--group`、`--session`、`solo`、`wait` 与 YAML 批量导入导出。
+- **请求构造、多语言代码生成、OpenAPI 3.0 与声明式断言**：
+  - **Compose & cURL 导入**：从零构造发送请求，或粘贴 cURL 一键解析回填。
+  - **10 语言 Code Generator**：将任意抓包流量一键生成为 `cURL`、`Python (httpx / requests)`、`JavaScript (fetch)`、`Node.js (axios)`、`Go`、`Swift`、`Kotlin`、`Rust`、`Raw HTTP`。
+  - **OpenAPI 3.0.3 与 HAR 1.2**：自动归一化路径参数并推断 JSON Schema 导出 OpenAPI 3.0 YAML/JSON；支持 HAR 1.2 导入导出、**Flow Diff**、**Replay / Edit & Replay**、JSON **`--shape`** 摘要。
+  - **声明式断言与基线去噪**：`spider expect`（失败退出码 `5`）、时间点标记 `spider mark`、背景噪音基线 `spider baseline`。
+- **全新三段式桌面控制台（`web/` + Tauri 2 `Spider.app`）**：
+  - 基于 **React + TypeScript + Tailwind + CodeMirror 6 + TanStack Virtual** 重构：左侧域名树过滤、中间虚拟滚动高密度请求表 + 多维组合筛选栏、右侧/底部 **Request 与 Response 同屏双栏对照**。
+  - **专享协议检查器**：独立 **Headers**、**Query**、**Cookies**、**Multipart Form-Data**、**GraphQL**（自动提取 OperationName 并格式化 Query/Variables）、**SSE**、**JSON Tree**、实时 **JSONPath** 筛选、**Shape**、**WebSocket**、**Raw** 视图。
+  - **效率工具**：划词自动浮现 **Quick Preview**（即时解码 JWT / Base64 / URL 编码 / Unix 时间戳 / JSON）、**`⌘K` 全局命令面板**、浅/暗双主题、键盘导航、以及 Tauri 2 macOS 原生 `Overlay` 通栏可拖动标题栏 + 原生菜单栏与托盘。
+  - **一键环境接入**：`spider exec -- <cmd>` / `eval "$(spider env)"` 一键注入 Node.js/Python/Go/Ruby/cURL 代理与 CA 证书环境变量；内置扫码下证门户（`:9998`）、USB Android ADB 推证与反向代理、以及 macOS **iOS 模拟器一键装证**（`xcrun simctl`）。
 
 ---
 
@@ -116,9 +121,10 @@ uv tool install -e .
 uv run spider start --open
 ```
 
-如需在本地自行构建独立版桌面客户端（需 Rust 与 Node.js）：
+如需在本地自行构建前端与独立版桌面客户端（需 Rust 与 Node.js）：
 
 ```bash
+cd web && npm install && npm run build && cd ..
 uv run python scripts/build_sidecar.py
 cd desktop && npm install && npx tauri build --bundles app,dmg
 open src-tauri/target/release/bundle/macos/Spider.app
@@ -158,14 +164,21 @@ curl -x http://127.0.0.1:8888 --cacert ~/.spider/certs/mitmproxy-ca-cert.pem htt
   spider settings set --upstream ""
   ```
 
-### 本机命令行 & 系统代理
+### 本机命令行一键注入 & 系统代理 & iOS 模拟器
 ```bash
-export HTTP_PROXY=http://127.0.0.1:8888
-export HTTPS_PROXY=http://127.0.0.1:8888
+# 一键捕获 Node.js / Python / Go / Ruby / cURL / pytest 流量（自动注入代理与 CA 证书环境变量）
+spider exec -- curl https://httpbin.org/get
+spider exec --session agent-a -- npm test
+
+# 或直接注入当前 Shell 会话
+eval "$(spider env)"
 
 # macOS / Windows 系统代理
 spider sysproxy on
 spider sysproxy off
+
+# macOS 一键给已启动的 iOS 模拟器安装 CA 证书
+spider cert install-ios-sim
 ```
 
 ### 手机真机代理（Android / iOS）
@@ -190,18 +203,29 @@ spider settings show --json
 spider settings set --upstream http://127.0.0.1:7890 --ssl-passthrough '*.apple.com' --exclude-static
 spider session list | use <name>
 
-# ── 流量查询、对比、回放、导出与等待
+# ── 流量查询、构造、对比、回放、代码生成、OpenAPI 与等待
 spider flows list [--host H] [--method M] [--path GLOB] [--status 2xx|500] [--mocked] [--ws] [--session S] [--limit 20] --json
 spider flows show <flow_id> [--headers] [--body] [--shape] [--path '.data.vip'] [--side req|resp|both] --json
+spider flows compose https://httpbin.org/post -X POST --body-json '{"hi":1}' --json
+spider flows compose --curl "curl -X GET https://httpbin.org/get" --json
 spider flows diff <flow_a> <flow_b> --json
 spider flows replay <flow_id> [--url ...] [-H 'K: V'] [--body '...'] --json
 spider flows curl <flow_id>
+spider flows codegen <flow_id> --lang python_httpx
+spider flows export-openapi -o api.yaml [--host H]
 spider flows ws <flow_id> --json
 spider flows export out.har [--host H]
 spider flows import in.har [--session S]
 spider flows watch [filters...]
 spider flows wait --match 'POST */api/order' --timeout 15 --json
 spider flows clear
+
+# ── 交互式断点与可编程 Python 脚本
+spider bp add 'POST */api/checkout' --request --response
+spider bp pending --json
+spider bp resolve p1 --action continue --body-json '{"patched":true}'
+spider script add '*://api.example.com/*' --file ./hook.py --name my-hook
+spider script logs --limit 50
 
 # ── 时间点标记、基线与声明式断言
 spider mark add before-checkout
@@ -271,7 +295,11 @@ spider mock dump -o my-rules.yaml [--group demo]
 | `GET` | `/api/v1/flows/{id}` | 单条流量详情（支持 `path`、`shape`、`max_bytes`、SSE 事件解析） |
 | `GET` | `/api/v1/flows/diff` | 对比两条流量的结构与字段差异 |
 | `POST` | `/api/v1/flows/{id}/replay` | 原样重放或编辑后重放指定流量 |
-| `GET` | `/api/v1/flows/{id}/curl` | 生成可执行的 cURL 命令 |
+| `POST` | `/api/v1/flows/compose`, `/parse-curl` | 从零构造发送请求或解析粘贴的 cURL 命令 |
+| `GET` | `/api/v1/flows/{id}/curl`, `/codegen` | 生成 cURL 或 10 种编程语言客户端代码 |
+| `GET` | `/api/v1/flows/export.openapi` | 从捕获流量自动推断并导出 OpenAPI 3.0.3 YAML/JSON |
+| `GET / POST / PATCH / DELETE` | `/api/v1/breakpoints`, `/breakpoints/pending/*` | 管理交互式断点规则与放行/编辑暂停中的流量 |
+| `GET / POST / PATCH / DELETE` | `/api/v1/scripts`, `/scripts/logs`, `/scripts/templates` | 管理热重载 Python 脚本与读取控制台日志 |
 | `GET` | `/api/v1/flows/{id}/ws` | 查询 WebSocket 帧消息 |
 | `GET / POST` | `/api/v1/flows/export.har`, `/import.har` | 导出或导入 HAR 1.2 文件 |
 | `GET` | `/api/v1/flows/stream` | SSE 实时流量、WS 帧与规则事件流 |
@@ -313,17 +341,19 @@ Spider/
   docs/
     DESIGN.md             # 设计文档
     assets/               # README 主界面截图与 MCP 演示 GIF
+  skills/spider/SKILL.md  # 官方 Agent Skill 技能说明（Claude Code / Codex / Cursor）
   examples/rules.yaml     # YAML 规则示例
-  desktop/                # Tauri 2 桌面客户端（原生菜单栏、托盘与守护进程托管）
+  web/                    # 现代 React + TypeScript + Tailwind + CodeMirror 6 控制台源码
+  desktop/                # Tauri 2 桌面客户端（macOS Overlay 标题栏、原生菜单栏、托盘与守护进程托管）
   src/spider/
-    daemon/               # mitmproxy addon、规则引擎、Patch、分析对比、配置、SQLite、Control API、配置辅助
+    daemon/               # mitmproxy addon、规则引擎、断点、Python 脚本、代码生成、OpenAPI、SQLite、Control API
     cli/                  # Typer CLI 与 API Client
-    mcp/                  # stdio MCP Server
+    mcp/                  # stdio MCP Server（45+ 工具）
     sysproxy/             # macOS / Windows 系统代理开关
-    static/               # 内置 Web 控制台（浅/暗双色布局、Map Local 原生文件选择）
+    static/               # Vite 构建后的内置 Web 控制台静态资源
   tests/
-    unit/                 # 规则引擎、Patch、分析、Map Local、上游代理、配置与 Windows 单元测试
-    e2e/                  # 本地 upstream + 守护进程 + CLI + WS + SSE + Map Local + 上游代理 + MCP 端到端测试
+    unit/                 # 规则引擎、Patch、分析、代码生成、OpenAPI、Map Local、配置与 Windows 单元测试
+    e2e/                  # 真实守护进程 + CLI + 断点 + Python 脚本 + WS + SSE + 上游代理 + MCP 端到端测试
 ```
 
 运行测试与代码检查：

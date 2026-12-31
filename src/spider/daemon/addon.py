@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import mimetypes
+import random
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -14,9 +15,11 @@ from urllib.parse import unquote, urlparse
 from mitmproxy import http
 
 from .. import config
+from .breakpoints import BreakpointManager
 from .common import EventBus
 from .patch import PatchError, apply_patch
 from .rules import RuleEngine
+from .scripts import ScriptEngine
 from .settings import SettingsManager
 from .store import Store
 
@@ -171,11 +174,15 @@ class SpiderAddon:
         engine: RuleEngine,
         bus: EventBus,
         settings: SettingsManager | None = None,
+        breakpoints: BreakpointManager | None = None,
+        scripts: ScriptEngine | None = None,
     ):
         self.store = store
         self.engine = engine
         self.bus = bus
         self.settings = settings or SettingsManager()
+        self.breakpoints = breakpoints
+        self.scripts = scripts
 
     def _resolve_session(self, flow: http.HTTPFlow) -> str:
         if "spider_session" in flow.metadata:
@@ -202,8 +209,79 @@ class SpiderAddon:
             return None
 
     # ------------------------------------------------------------ hooks
+    def _client_ip(self, flow: http.HTTPFlow) -> str:
+        addr = getattr(flow.client_conn, "peername", None) or getattr(flow.client_conn, "address", None)
+        if isinstance(addr, (tuple, list)) and addr:
+            return str(addr[0])
+        return ""
+
+    async def _apply_throttle(self, flow: http.HTTPFlow, side: str) -> bool:
+        """Apply simulated network conditions (latency, bandwidth cap, packet loss). Returns False if dropped."""
+        th = self.settings.throttle_for_host(flow.request.pretty_host)
+        if not th:
+            return True
+        if side == "req":
+            loss = float(th.get("packet_loss_pct") or 0.0)
+            if loss > 0 and random.random() * 100.0 < loss:
+                flow.metadata["spider_note"] = f"network throttle: simulated packet loss ({loss:g}%)"
+                flow.kill()
+                return False
+            latency_ms = int(th.get("latency_ms") or 0)
+            up_kbps = int(th.get("upload_kbps") or 0)
+            req_bytes = len(flow.request.raw_content or b"")
+            extra_s = latency_ms / 1000.0
+            if up_kbps > 0 and req_bytes > 0:
+                extra_s += min(30.0, (req_bytes * 8.0) / (up_kbps * 1000.0))
+            if extra_s > 0:
+                await asyncio.sleep(extra_s)
+        elif side == "resp" and flow.response is not None:
+            down_kbps = int(th.get("download_kbps") or 0)
+            resp_bytes = len(flow.response.raw_content or b"")
+            if down_kbps > 0 and resp_bytes > 0:
+                extra_s = min(30.0, (resp_bytes * 8.0) / (down_kbps * 1000.0))
+                if extra_s > 0:
+                    await asyncio.sleep(extra_s)
+        return True
+
+    def _apply_no_caching_req(self, req: http.Request) -> None:
+        for hdr in ("if-modified-since", "if-none-match", "if-match", "if-unmodified-since"):
+            req.headers.pop(hdr, None)
+        req.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        req.headers["Pragma"] = "no-cache"
+
+    def _apply_no_caching_resp(self, resp: http.Response) -> None:
+        for hdr in ("etag", "last-modified", "expires"):
+            resp.headers.pop(hdr, None)
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+
+    def _req_match_info(self, req: http.Request) -> dict:
+        path, _, query = req.path.partition("?")
+        return {
+            "method": req.method,
+            "scheme": req.scheme,
+            "host": req.pretty_host,
+            "port": req.port,
+            "path": path,
+            "query": query,
+            "query_items": {k: v for k, v in req.query.items()},
+            "headers": {k: v for k, v in req.headers.items()},
+            "body_text": self._decode_req_body_for_match(req),
+        }
+
     async def request(self, flow: http.HTTPFlow) -> None:
         req = flow.request
+        # Access Control enforcement
+        client_ip = self._client_ip(flow)
+        if not self.settings.is_client_allowed(client_ip):
+            flow.response = http.Response.make(
+                403,
+                f"Spider Access Control: client IP {client_ip} is not allowed".encode(),
+                {"Content-Type": "text/plain; charset=utf-8"},
+            )
+            return
+
         if req.pretty_host == "spider.cert":
             p = config.ca_cert_path()
             if p.exists():
@@ -216,6 +294,28 @@ class SpiderAddon:
                     },
                 )
                 return
+
+        if self.settings.get().get("no_caching"):
+            self._apply_no_caching_req(req)
+
+        if not await self._apply_throttle(flow, "req"):
+            return
+
+        # Interactive Breakpoint (request phase)
+        if self.breakpoints is not None:
+            bp = self.breakpoints.find_match("request", **self._req_match_info(req))
+            if bp:
+                await self.breakpoints.pause_and_wait(flow, bp, "request")
+                if flow.response is not None or flow.killed:
+                    return
+
+        # Programmable Scripting (request phase)
+        if self.scripts is not None:
+            ran = await self.scripts.run_http_hook("on_request", flow, self._req_match_info(req))
+            if ran:
+                flow.metadata["spider_scripts"] = ran
+                if flow.response is not None or flow.killed:
+                    return
 
         session = self._resolve_session(flow)
         path, _, query = req.path.partition("?")
@@ -286,9 +386,36 @@ class SpiderAddon:
                     await asyncio.sleep(delay)
                 await self._apply_map_local(flow, rule)
 
+        # DNS Spoofing: route connection to spoofed IP while preserving original Host header & SNI
+        if flow.response is None:
+            spoof_ip = self.settings.resolve_dns_spoof(flow.request.pretty_host)
+            if spoof_ip:
+                orig_scheme = flow.request.scheme
+                orig_host = flow.request.pretty_host
+                orig_port = flow.request.port
+                orig_path = flow.request.path
+                default_port = 443 if orig_scheme == "https" else 80
+                host_hdr = orig_host if orig_port == default_port else f"{orig_host}:{orig_port}"
+                flow.metadata.setdefault("spider_orig_url", (orig_scheme, orig_host, orig_port, orig_path))
+                flow.request.host = spoof_ip
+                flow.request.headers["Host"] = host_hdr
+                flow.server_conn.sni = orig_host
+                flow.metadata["spider_mapped_to"] = f"dns://{spoof_ip}:{orig_port} (Host: {orig_host})"
+
         # Respect upstream_bypass (e.g. localhost / 127.0.0.1 / intranet / map_remote to local dev server)
         if flow.response is None and self.settings.should_bypass_upstream(flow.request.pretty_host):
             flow.server_conn.via = None
+
+    def server_connect(self, data) -> None:
+        addr = getattr(data.server, "address", None)
+        if not addr:
+            return
+        host, port = addr[0], addr[1]
+        spoof_ip = self.settings.resolve_dns_spoof(str(host))
+        if spoof_ip and spoof_ip != host:
+            if not data.server.sni:
+                data.server.sni = str(host)
+            data.server.address = (spoof_ip, port)
 
     async def response(self, flow: http.HTTPFlow) -> None:
         action = flow.metadata.get("spider_patch")
@@ -300,6 +427,26 @@ class SpiderAddon:
         elif flow.metadata.get("spider_rule") and flow.response is not None:
             if "x-spider-mock" not in flow.response.headers:
                 flow.response.headers["x-spider-mock"] = flow.metadata["spider_rule"]
+
+        if flow.response is not None and self.settings.get().get("no_caching"):
+            self._apply_no_caching_resp(flow.response)
+
+        if flow.response is not None:
+            await self._apply_throttle(flow, "resp")
+
+        # Programmable Scripting (response phase)
+        if self.scripts is not None and flow.response is not None:
+            ran = await self.scripts.run_http_hook("on_response", flow, self._req_match_info(flow.request))
+            if ran:
+                prev = list(flow.metadata.get("spider_scripts") or [])
+                flow.metadata["spider_scripts"] = sorted(set(prev + ran))
+
+        # Interactive Breakpoint (response phase)
+        if self.breakpoints is not None and flow.response is not None:
+            bp = self.breakpoints.find_match("response", **self._req_match_info(flow.request))
+            if bp:
+                await self.breakpoints.pause_and_wait(flow, bp, "response")
+
         await self._record_async(flow)
 
     async def error(self, flow: http.HTTPFlow) -> None:
@@ -347,6 +494,11 @@ class SpiderAddon:
                     msg.content = json.dumps(doc, ensure_ascii=False).encode("utf-8")
                 except (ValueError, PatchError):
                     log.warning("ws patch skipped: message is not valid JSON")
+
+        if self.scripts is not None:
+            ran = await self.scripts.run_ws_hook(msg, flow, self._req_match_info(req))
+            if ran and not mocked_by:
+                mocked_by = ran[0]
 
         # Ensure parent handshake flow is recorded
         if not flow.metadata.get("spider_recorded"):

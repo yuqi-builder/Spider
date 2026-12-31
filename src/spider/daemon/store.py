@@ -96,6 +96,34 @@ CREATE TABLE IF NOT EXISTS ws_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_ws_flow ON ws_messages(flow_id, seq);
 
+CREATE TABLE IF NOT EXISTS breakpoints (
+  seq         INTEGER PRIMARY KEY,
+  id          TEXT UNIQUE NOT NULL,
+  name        TEXT,
+  match       TEXT NOT NULL,
+  on_request  INTEGER DEFAULT 1,
+  on_response INTEGER DEFAULT 0,
+  enabled     INTEGER DEFAULT 1,
+  hits        INTEGER DEFAULT 0,
+  source      TEXT DEFAULT 'web',
+  created_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scripts (
+  seq        INTEGER PRIMARY KEY,
+  id         TEXT UNIQUE NOT NULL,
+  name       TEXT NOT NULL,
+  lang       TEXT DEFAULT 'python',
+  match      TEXT NOT NULL,
+  code       TEXT NOT NULL,
+  enabled    INTEGER DEFAULT 1,
+  hits       INTEGER DEFAULT 0,
+  last_error TEXT,
+  source     TEXT DEFAULT 'web',
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -121,6 +149,8 @@ class Store:
         self._flow_seq = self._load_seq("flow_seq", "flows")
         self._rule_seq = self._load_seq("rule_seq", "rules")
         self._mark_seq = self._load_seq("mark_seq", "marks")
+        self._bp_seq = self._load_seq("bp_seq", "breakpoints")
+        self._script_seq = self._load_seq("script_seq", "scripts")
 
     def _migrate(self) -> None:
         rule_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(rules)").fetchall()}
@@ -148,7 +178,13 @@ class Store:
         return max(stored, mx)
 
     def _next(self, key: str) -> int:
-        attr_map = {"flow_seq": "_flow_seq", "rule_seq": "_rule_seq", "mark_seq": "_mark_seq"}
+        attr_map = {
+            "flow_seq": "_flow_seq",
+            "rule_seq": "_rule_seq",
+            "mark_seq": "_mark_seq",
+            "bp_seq": "_bp_seq",
+            "script_seq": "_script_seq",
+        }
         attr = attr_map[key]
         val = getattr(self, attr) + 1
         setattr(self, attr, val)
@@ -173,6 +209,16 @@ class Store:
         with self.lock:
             n = self._next("mark_seq")
         return n, f"mk{n}"
+
+    def next_breakpoint_id(self) -> tuple[int, str]:
+        with self.lock:
+            n = self._next("bp_seq")
+        return n, f"bp{n}"
+
+    def next_script_id(self) -> tuple[int, str]:
+        with self.lock:
+            n = self._next("script_seq")
+        return n, f"s{n}"
 
     # ---------- bodies ----------
     def _store_body(self, flow_id: str, side: str, body: bytes | None) -> tuple[bytes | None, str | None]:
@@ -603,6 +649,82 @@ class Store:
                 self.conn.execute("DELETE FROM rules WHERE session=?", (session,))
             else:
                 self.conn.execute("DELETE FROM rules")
+
+    # ---------- breakpoints ----------
+    def load_breakpoints(self) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM breakpoints ORDER BY seq").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["match"] = json.loads(d["match"])
+            d["on_request"] = bool(d["on_request"])
+            d["on_response"] = bool(d["on_response"])
+            d["enabled"] = bool(d["enabled"])
+            out.append(d)
+        return out
+
+    def save_breakpoint(self, bp: dict) -> None:
+        row = {
+            "seq": bp["seq"],
+            "id": bp["id"],
+            "name": bp.get("name"),
+            "match": json.dumps(bp["match"]),
+            "on_request": int(bool(bp.get("on_request", True))),
+            "on_response": int(bool(bp.get("on_response", False))),
+            "enabled": int(bool(bp.get("enabled", True))),
+            "hits": int(bp.get("hits") or 0),
+            "source": bp.get("source") or "web",
+            "created_at": bp["created_at"],
+        }
+        cols = ", ".join(row.keys())
+        qs = ", ".join("?" for _ in row)
+        with self.lock:
+            self.conn.execute(f"INSERT OR REPLACE INTO breakpoints ({cols}) VALUES ({qs})", tuple(row.values()))
+
+    def delete_breakpoint(self, bp_id: str) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM breakpoints WHERE id=?", (bp_id,))
+
+    def delete_all_breakpoints(self) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM breakpoints")
+
+    # ---------- scripts ----------
+    def load_scripts(self) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM scripts ORDER BY seq").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["match"] = json.loads(d["match"])
+            d["enabled"] = bool(d["enabled"])
+            out.append(d)
+        return out
+
+    def save_script(self, script: dict) -> None:
+        row = {
+            "seq": script["seq"],
+            "id": script["id"],
+            "name": script["name"],
+            "lang": script.get("lang") or "python",
+            "match": json.dumps(script["match"]),
+            "code": script["code"],
+            "enabled": int(bool(script.get("enabled", True))),
+            "hits": int(script.get("hits") or 0),
+            "last_error": script.get("last_error"),
+            "source": script.get("source") or "web",
+            "created_at": script["created_at"],
+            "updated_at": script["updated_at"],
+        }
+        cols = ", ".join(row.keys())
+        qs = ", ".join("?" for _ in row)
+        with self.lock:
+            self.conn.execute(f"INSERT OR REPLACE INTO scripts ({cols}) VALUES ({qs})", tuple(row.values()))
+
+    def delete_script(self, script_id: str) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM scripts WHERE id=?", (script_id,))
 
     def close(self) -> None:
         with self.lock:
