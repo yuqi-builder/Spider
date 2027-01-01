@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Command,
   Columns2,
+  Disc,
   Download,
   FileCode2,
   FileUp,
@@ -21,10 +22,12 @@ import { fmtMs, fmtSize, fmtTime, methodBadgeClass, shortContentType, statusBadg
 
 export interface FlowFilters {
   q: string;
+  searchScope: "url" | "body" | "headers";
   method: string;
   status: string;
   mocked: boolean;
   wsOnly: boolean;
+  llmOnly: boolean;
   excludeBaseline: boolean;
   sinceMark: string;
 }
@@ -114,7 +117,7 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
   }, [flows, selectedFlowId, onSelectFlow, rowVirtualizer]);
 
   const hasActiveFilter = Boolean(
-    filters.q || filters.method || filters.status || filters.mocked || filters.wsOnly || filters.excludeBaseline || filters.sinceMark
+    filters.q || filters.method || filters.status || filters.mocked || filters.wsOnly || filters.llmOnly || filters.excludeBaseline || filters.sinceMark
   );
 
   return (
@@ -132,26 +135,44 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
           </button>
         )}
 
-        {/* Search Input */}
-        <div className="relative flex-1 min-w-[180px] max-w-[340px]">
-          <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={filters.q}
-            onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
-            placeholder="Filter URL, host, path... (⌘F)"
-            className="w-full pl-8 pr-6 py-1 text-xs rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:outline-none focus:border-indigo-500"
-          />
-          {filters.q && (
-            <button
-              type="button"
-              onClick={() => onFiltersChange({ ...filters, q: "" })}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
+        {/* Search Scope + Input */}
+        <div className="flex items-center flex-1 min-w-[240px] max-w-[400px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus-within:border-indigo-500 overflow-hidden">
+          <select
+            value={filters.searchScope}
+            onChange={(e) => onFiltersChange({ ...filters, searchScope: e.target.value as any })}
+            className="text-[11px] font-medium px-2 py-1 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] text-[var(--text-secondary)] focus:outline-none"
+            title="Search scope: URL, Request/Response Body, or Headers (supports re: regex)"
+          >
+            <option value="url">URL</option>
+            <option value="body">Body</option>
+            <option value="headers">Headers</option>
+          </select>
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2 top-1/2 -translate-y-1/2" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={filters.q}
+              onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
+              placeholder={
+                filters.searchScope === "body"
+                  ? "Search req/resp body (or re:regex)..."
+                  : filters.searchScope === "headers"
+                    ? "Search headers (e.g. x-trace-id)..."
+                    : "Filter URL, host, path... (⌘F)"
+              }
+              className="w-full pl-7 pr-6 py-1 text-xs bg-transparent focus:outline-none"
+            />
+            {filters.q && (
+              <button
+                type="button"
+                onClick={() => onFiltersChange({ ...filters, q: "" })}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Method Select */}
@@ -183,6 +204,9 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
         </select>
 
         {/* Quick Filter Pills */}
+        <FilterPill active={filters.llmOnly} onClick={() => onFiltersChange({ ...filters, llmOnly: !filters.llmOnly })} title="Show only AI / LLM API calls (OpenAI, Anthropic, Gemini, DeepSeek)">
+          AI / LLM
+        </FilterPill>
         <FilterPill active={filters.mocked} onClick={() => onFiltersChange({ ...filters, mocked: !filters.mocked })}>
           Mocked
         </FilterPill>
@@ -217,7 +241,7 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
           <button
             type="button"
             onClick={() =>
-              onFiltersChange({ q: "", method: "", status: "", mocked: false, wsOnly: false, excludeBaseline: false, sinceMark: "" })
+              onFiltersChange({ q: "", searchScope: "url", method: "", status: "", mocked: false, wsOnly: false, llmOnly: false, excludeBaseline: false, sinceMark: "" })
             }
             className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline px-1"
           >
@@ -399,6 +423,23 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
                     <span className="font-mono text-[12px] text-[var(--text-primary)] truncate">
                       {f.path}
                     </span>
+                    {f.llm && (
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 shrink-0"
+                        title={`LLM ${f.llm.provider} · ${f.llm.model}${f.llm.total_tokens ? ` · ${f.llm.total_tokens} tok` : ""}`}
+                      >
+                        AI · {f.llm.model}
+                        {f.llm.total_tokens ? ` · ${f.llm.total_tokens}t` : ""}
+                      </span>
+                    )}
+                    {f.match_context && (
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/12 text-amber-700 dark:text-amber-300 truncate max-w-[220px]"
+                        title={f.match_context}
+                      >
+                        {f.match_context}
+                      </span>
+                    )}
                     {f.mocked_by && (
                       <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-violet-500/15 text-violet-600 dark:text-violet-400 shrink-0">
                         {f.mapped_to ? "MAP" : "MOCK"} {f.mocked_by}
@@ -429,6 +470,7 @@ export const TrafficTable: React.FC<TrafficTableProps> = ({
           className="fixed z-50 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl p-1 text-xs"
         >
           <CtxItem icon={<Plus className="w-3.5 h-3.5" />} label="Mock This Request" onClick={() => { onContextAction("mock", ctxMenu.flow); setCtxMenu(null); }} />
+          <CtxItem icon={<Disc className="w-3.5 h-3.5" />} label="Save as VCR Mock" onClick={() => { onContextAction("vcr", ctxMenu.flow); setCtxMenu(null); }} />
           <CtxItem icon={<FileCode2 className="w-3.5 h-3.5" />} label="Map Local..." onClick={() => { onContextAction("map-local", ctxMenu.flow); setCtxMenu(null); }} />
           <CtxItem icon={<OctagonPause className="w-3.5 h-3.5" />} label="Add Breakpoint..." onClick={() => { onContextAction("breakpoint", ctxMenu.flow); setCtxMenu(null); }} />
           <CtxItem icon={<FileCode2 className="w-3.5 h-3.5" />} label="Add Python Script..." onClick={() => { onContextAction("script", ctxMenu.flow); setCtxMenu(null); }} />

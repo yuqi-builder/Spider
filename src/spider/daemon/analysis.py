@@ -667,6 +667,17 @@ def import_har_entries(store, har_data: dict[str, Any], session: str = config.DE
 
         seq, fid = store.next_flow_id()
         sp = entry.get("_spider") or {}
+        from .llm import parse_llm_flow, summarize_llm_meta
+
+        llm_meta = summarize_llm_meta(
+            parse_llm_flow(
+                host=host,
+                path=path,
+                req_body=req_bytes,
+                resp_body=resp_bytes,
+                resp_content_type=ct,
+            )
+        )
         rec = {
             "seq": seq,
             "id": fid,
@@ -694,6 +705,7 @@ def import_har_entries(store, har_data: dict[str, Any], session: str = config.DE
             "is_websocket": 0,
             "ws_count": 0,
             "mapped_to": sp.get("mapped_to"),
+            "llm_meta": llm_meta,
         }
         store.insert_flow(rec, max_flows=max_flows)
         created_ids.append(fid)

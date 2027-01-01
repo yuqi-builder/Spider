@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Bot,
+  Brain,
   Code2,
   Columns2,
   Copy,
+  Disc,
   Download,
   GitCompareArrows,
   Play,
@@ -10,9 +13,11 @@ import {
   Send,
   Sparkles,
   Terminal,
+  User,
+  Wrench,
   WrapText,
 } from "lucide-react";
-import type { FlowDetail, WSMessage } from "../types";
+import type { FlowDetail, LlmDetail, WSMessage } from "../types";
 import {
   detectBodyLanguage,
   evalJsonPath,
@@ -35,7 +40,7 @@ interface FlowInspectorProps {
   onAction: (action: string) => void;
 }
 
-type SideTab = "body" | "headers" | "query" | "cookies" | "multipart" | "graphql" | "raw" | "shape" | "ws" | "overview";
+type SideTab = "body" | "headers" | "query" | "cookies" | "multipart" | "graphql" | "llm" | "raw" | "shape" | "ws" | "overview";
 
 export const FlowInspector: React.FC<FlowInspectorProps> = ({
   flow,
@@ -51,6 +56,15 @@ export const FlowInspector: React.FC<FlowInspectorProps> = ({
   const [focusedSide, setFocusedSide] = useState<"req" | "resp">("resp");
   const [reqTab, setReqTab] = useState<SideTab>("body");
   const [respTab, setRespTab] = useState<SideTab>("body");
+
+  useEffect(() => {
+    if (flow?.llm) {
+      setRespTab("llm");
+    } else if (respTab === "llm") {
+      setRespTab("body");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow?.id, Boolean(flow?.llm)]);
 
   if (!flow) {
     return (
@@ -114,6 +128,9 @@ export const FlowInspector: React.FC<FlowInspectorProps> = ({
 
         {/* Quick Flow Actions */}
         <div className="flex items-center gap-1">
+          {flow.llm && (
+            <ActionBtn icon={<Disc className="w-3 h-3" />} label="Save VCR" onClick={() => onAction("vcr")} />
+          )}
           <ActionBtn icon={<Plus className="w-3 h-3" />} label="Mock" onClick={() => onAction("mock")} primary />
           <ActionBtn icon={<Play className="w-3 h-3" />} label="Replay" onClick={() => onAction("replay")} />
           <ActionBtn icon={<Send className="w-3 h-3" />} label="Edit" onClick={() => onAction("edit-replay")} />
@@ -176,6 +193,7 @@ export const FlowInspector: React.FC<FlowInspectorProps> = ({
             onLoadFullBody={onLoadFullBody}
             onLoadShape={onLoadShape}
             onCopy={onCopy}
+            onSaveVcr={() => onAction("vcr")}
           />
         </div>
       ) : (
@@ -217,6 +235,7 @@ export const FlowInspector: React.FC<FlowInspectorProps> = ({
             onLoadFullBody={onLoadFullBody}
             onLoadShape={onLoadShape}
             onCopy={onCopy}
+            onSaveVcr={() => onAction("vcr")}
           />
         </div>
       )}
@@ -235,6 +254,7 @@ interface SidePaneProps {
   onLoadFullBody: () => void;
   onLoadShape: () => void;
   onCopy: (text: string, label: string) => void;
+  onSaveVcr?: () => void;
 }
 
 const SidePane: React.FC<SidePaneProps> = ({
@@ -247,6 +267,7 @@ const SidePane: React.FC<SidePaneProps> = ({
   wsMessages,
   onLoadFullBody,
   onCopy,
+  onSaveVcr,
 }) => {
   const [bodyMode, setBodyMode] = useState<"code" | "tree" | "sse">("code");
   const [jsonPath, setJsonPath] = useState("");
@@ -304,6 +325,7 @@ const SidePane: React.FC<SidePaneProps> = ({
         { id: "raw", label: "Raw" },
       ]
     : [
+        ...(flow.llm ? [{ id: "llm" as SideTab, label: "AI Chat" }] : []),
         { id: "body", label: "Body" },
         { id: "headers", label: "Headers", count: headers.length },
         ...(cookies.length > 0 ? [{ id: "cookies" as SideTab, label: "Cookies", count: cookies.length }] : []),
@@ -351,6 +373,10 @@ const SidePane: React.FC<SidePaneProps> = ({
 
       {/* Content Area */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {effectiveTab === "llm" && flow.llm && (
+          <LlmInspectorView llm={flow.llm} onCopy={onCopy} onSaveVcr={onSaveVcr} />
+        )}
+
         {effectiveTab === "headers" && (
           <div className="flex-1 overflow-auto p-2">
             <KVTable
@@ -684,6 +710,149 @@ const SidePane: React.FC<SidePaneProps> = ({
           </div>
         )}
       </div>
+    </div>
+  );
+};
+
+const LlmInspectorView: React.FC<{
+  llm: LlmDetail;
+  onCopy: (text: string, label: string) => void;
+  onSaveVcr?: () => void;
+}> = ({ llm, onCopy, onSaveVcr }) => {
+  return (
+    <div className="flex-1 overflow-auto p-3 space-y-3 text-xs">
+      {/* Stats Bar */}
+      <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-fuchsia-500/25 bg-fuchsia-500/5">
+        <span className="px-2 py-0.5 rounded-md font-mono font-semibold text-[11px] bg-fuchsia-600 text-white uppercase">
+          {llm.provider}
+        </span>
+        <span className="font-mono font-semibold text-[12px]">{llm.model}</span>
+        {llm.stream && (
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+            STREAM SSE
+          </span>
+        )}
+        {llm.finish_reason && (
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+            {llm.finish_reason}
+          </span>
+        )}
+        <div className="flex items-center gap-2 ml-auto font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+          {llm.usage.input_tokens != null && <span>in:{llm.usage.input_tokens}</span>}
+          {llm.usage.output_tokens != null && <span>out:{llm.usage.output_tokens}</span>}
+          {llm.usage.total_tokens != null && <span className="font-semibold text-[var(--text-primary)]">{llm.usage.total_tokens} tok</span>}
+          {llm.estimated_cost_usd != null && (
+            <span className="text-emerald-600 dark:text-emerald-400" title="Estimated API cost">
+              ~${llm.estimated_cost_usd.toFixed(5)}
+            </span>
+          )}
+          {onSaveVcr && (
+            <button
+              type="button"
+              onClick={onSaveVcr}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-sans font-medium text-[11px]"
+              title="Save this LLM response (JSON or SSE stream) as a $0 deterministic VCR replay mock"
+            >
+              <Disc className="w-3 h-3" /> Save VCR Mock
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Tools Declared */}
+      {llm.tools.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mr-1">Tools:</span>
+          {llm.tools.map((t) => (
+            <span key={t} className="px-1.5 py-0.5 rounded font-mono text-[11px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+              {t}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* System Prompt */}
+      {llm.system.length > 0 && (
+        <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 overflow-hidden">
+          <summary className="px-3 py-2 cursor-pointer font-semibold text-[11px] uppercase tracking-wider text-[var(--text-muted)] select-none">
+            System Prompt ({llm.system.length})
+          </summary>
+          <pre className="px-3 pb-3 pt-1 m-0 font-mono text-[11.5px] whitespace-pre-wrap break-words text-[var(--text-secondary)]">
+            {llm.system.join("\n\n")}
+          </pre>
+        </details>
+      )}
+
+      {/* Input Conversation Messages */}
+      {llm.messages.map((m, idx) => (
+        <div key={idx} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 overflow-hidden">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+            {m.role === "user" ? <User className="w-3.5 h-3.5 text-blue-500" /> : <Bot className="w-3.5 h-3.5 text-emerald-500" />}
+            <span>{m.role}</span>
+          </div>
+          <pre className="p-3 m-0 text-[12px] whitespace-pre-wrap break-words font-sans leading-relaxed text-[var(--text-primary)]">
+            {m.content || "(empty)"}
+          </pre>
+        </div>
+      ))}
+
+      {/* Reassembled Thinking / Reasoning */}
+      {llm.thinking_text && (
+        <details open className="rounded-xl border border-amber-500/30 bg-amber-500/5 overflow-hidden">
+          <summary className="px-3 py-1.5 cursor-pointer flex items-center gap-1.5 text-[11px] font-semibold uppercase text-amber-700 dark:text-amber-300 select-none">
+            <Brain className="w-3.5 h-3.5" /> Thinking / Reasoning
+          </summary>
+          <pre className="px-3 pb-3 pt-1 m-0 text-[11.5px] whitespace-pre-wrap break-words font-mono text-[var(--text-secondary)]">
+            {llm.thinking_text}
+          </pre>
+        </details>
+      )}
+
+      {/* Reassembled Tool Calls */}
+      {llm.assistant_tool_calls.length > 0 && (
+        <div className="space-y-2">
+          {llm.assistant_tool_calls.map((tc, i) => {
+            let prettyArgs = tc.arguments;
+            try {
+              prettyArgs = JSON.stringify(JSON.parse(tc.arguments), null, 2);
+            } catch {
+              // raw
+            }
+            return (
+              <div key={tc.id || i} className="rounded-xl border border-violet-500/30 bg-violet-500/5 overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-1.5 border-b border-violet-500/20 text-[11.5px] font-mono">
+                  <span className="flex items-center gap-1.5 font-semibold text-violet-700 dark:text-violet-300">
+                    <Wrench className="w-3.5 h-3.5" /> {tc.name}()
+                  </span>
+                  {tc.id && <span className="text-[10.5px] text-[var(--text-muted)]">{tc.id}</span>}
+                </div>
+                <pre className="p-3 m-0 font-mono text-[11.5px] whitespace-pre-wrap break-all">{prettyArgs}</pre>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Reassembled Assistant Output */}
+      {llm.assistant_text && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-1.5 border-b border-emerald-500/20 text-[11px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">
+            <span className="flex items-center gap-1.5">
+              <Bot className="w-3.5 h-3.5" /> Assistant Output {llm.stream ? "(Reassembled SSE)" : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => onCopy(llm.assistant_text, "Copied assistant output")}
+              className="p-0.5 rounded hover:bg-emerald-500/10"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <pre className="p-3 m-0 text-[12.5px] whitespace-pre-wrap break-words font-sans leading-relaxed text-[var(--text-primary)]">
+            {llm.assistant_text}
+          </pre>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,8 +1,15 @@
-"""MCP server (stdio) for Spider: full agent workflow tools and resources."""
+"""MCP server (stdio) for Spider: 20 high-cohesion tools + automatic headless daemon bootstrap."""
 
 from __future__ import annotations
 
+import argparse
+import atexit
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +21,10 @@ from ..rulebuild import YAML_SCHEMA_EXAMPLE, build_rule
 
 mcp = MCPServer("spider")
 
+# Headless auto-start state
+_AUTO_START = os.environ.get("SPIDER_MCP_AUTO_START", "1").lower() not in ("0", "false", "no")
+_OWNED_DAEMON_PID: int | None = None
+
 
 def _cli() -> Client:
     return Client(client_name="mcp")
@@ -23,14 +34,108 @@ def _dump(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def _call(fn) -> str:
+def _start_headless_daemon(
+    *,
+    port: int = config.DEFAULT_PROXY_PORT,
+    api_port: int = config.DEFAULT_API_PORT,
+    listen_host: str = config.DEFAULT_HOST,
+) -> dict[str, Any]:
+    """Start Spider daemon headlessly (no UI window, no cert portal) and wait until ready."""
+    global _OWNED_DAEMON_PID
+    # Already running?
+    try:
+        st = _cli().get("/api/v1/status", timeout=1.5)
+        st["already_running"] = True
+        return st
+    except SpiderError:
+        pass
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "spider.daemon.main",
+        "--port",
+        str(port),
+        "--api-port",
+        str(api_port),
+        "--listen-host",
+        listen_host,
+        "--cert-port",
+        "0",
+    ]
+    log_f = open(config.log_path(), "ab")  # noqa: SIM115
+    popen_kw: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_f,
+        "stderr": log_f,
+    }
+    if sys.platform == "win32":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    else:
+        popen_kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kw)
+    log_f.close()
+
+    api_url = os.environ.get("SPIDER_API_URL") or f"http://127.0.0.1:{api_port}"
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise SpiderError(
+                "START_FAILED",
+                f"spider headless daemon exited early (code {proc.returncode})",
+                f"check {config.log_path()}",
+            )
+        try:
+            st = Client(url=api_url, client_name="mcp").get("/api/v1/status", timeout=1.5)
+            _OWNED_DAEMON_PID = proc.pid
+            st["auto_started"] = True
+            return st
+        except SpiderError:
+            time.sleep(0.15)
+    raise SpiderError("TIMEOUT", "timed out waiting for Spider headless daemon to start")
+
+
+def _stop_daemon() -> dict[str, Any]:
+    global _OWNED_DAEMON_PID
+    try:
+        res = _cli().post("/api/v1/shutdown", {}, timeout=2.0)
+        _OWNED_DAEMON_PID = None
+        return res
+    except SpiderError:
+        if _OWNED_DAEMON_PID:
+            try:
+                os.kill(_OWNED_DAEMON_PID, signal.SIGTERM)
+            except OSError:
+                pass
+            _OWNED_DAEMON_PID = None
+            return {"shutting_down": True}
+        return {"shutting_down": False, "reason": "not running"}
+
+
+def _cleanup_owned_daemon() -> None:
+    if _OWNED_DAEMON_PID and os.environ.get("SPIDER_MCP_KEEP_ALIVE", "0") not in ("1", "true"):
+        _stop_daemon()
+
+
+atexit.register(_cleanup_owned_daemon)
+
+
+def _call(fn, *, auto_start: bool = True) -> str:
     try:
         return _dump(fn())
     except SpiderError as e:
+        if auto_start and _AUTO_START and e.code == "DAEMON_NOT_RUNNING":
+            try:
+                _start_headless_daemon()
+                return _dump(fn())
+            except SpiderError as e2:
+                return _dump(e2.to_dict())
         return _dump(e.to_dict())
 
 
-# ---------------------------------------------------------------- Resources
+# ---------------------------------------------------------------- Resources (3)
 @mcp.resource("spider://status")
 def res_status() -> str:
     """Live Spider daemon status, ports, recording state, sessions, and active rules count."""
@@ -49,21 +154,69 @@ def res_yaml_schema() -> str:
     return YAML_SCHEMA_EXAMPLE
 
 
-# ---------------------------------------------------------------- Status & Settings
+# ==============================================================================
+# 20 HIGH-COHESION MCP TOOLS (Covering 100% of Spider capabilities)
+# ==============================================================================
+
+
+# 1. Daemon lifecycle, setup, exec_env, upstream detect, sysproxy, cert, simulators & ADB
 @mcp.tool()
-def spider_status() -> str:
-    """Get Spider daemon status, proxy port, recording state, sessions, flow count, and active rule count."""
-    return _call(lambda: _cli().get("/api/v1/status"))
+def spider_daemon(
+    action: str = "status",
+    enabled: bool | None = None,
+    port: int = config.DEFAULT_PROXY_PORT,
+    api_port: int = config.DEFAULT_API_PORT,
+    listen_host: str = config.DEFAULT_HOST,
+    serial: str | None = None,
+    udid: str = "booted",
+) -> str:
+    """Control Spider daemon, environment setup, and device/system proxy integration.
+
+    Actions:
+    - `status`: daemon status, ports, counts, recording state (auto-starts headless if not running)
+    - `start`: explicitly launch Spider headlessly
+    - `stop`: gracefully shut down Spider daemon
+    - `setup`: get LAN IP, CA cert path, `exec_env` (for Node/Python/Go/cURL), ADB devices & booted iOS Simulators
+    - `detect_upstream`: auto-detect local Clash/Mihomo/Surge/V2Ray/OS proxy URLs
+    - `sysproxy`: toggle OS system proxy (`enabled=True|False`)
+    - `lan`: hot-rebind proxy between `0.0.0.0` and `127.0.0.1` (`enabled=True|False`)
+    - `cert_install`: install & trust CA cert on macOS/Windows
+    - `ios_sim_cert`: install CA cert into a booted macOS iOS Simulator (`udid`)
+    - `adb_push_cert` / `adb_reverse`: push cert or toggle USB reverse proxy on Android (`serial`, `enabled`)
+    """
+    act = (action or "status").lower()
+    if act == "status":
+        return _call(lambda: _cli().get("/api/v1/status"))
+    if act == "start":
+        try:
+            return _dump(_start_headless_daemon(port=port, api_port=api_port, listen_host=listen_host))
+        except SpiderError as e:
+            return _dump(e.to_dict())
+    if act == "stop":
+        return _dump(_stop_daemon())
+    if act == "setup":
+        return _call(lambda: _cli().get("/api/v1/setup"))
+    if act == "detect_upstream":
+        return _call(lambda: _cli().get("/api/v1/setup/detect-upstream"))
+    if act == "sysproxy":
+        return _call(lambda: _cli().post("/api/v1/setup/sysproxy", {"enabled": bool(enabled)}))
+    if act == "lan":
+        return _call(lambda: _cli().post("/api/v1/setup/lan", {"enabled": bool(enabled)}))
+    if act == "cert_install":
+        return _call(lambda: _cli().post("/api/v1/setup/cert-install", {}))
+    if act == "ios_sim_cert":
+        return _call(lambda: _cli().post("/api/v1/setup/ios-sim/install-cert", {"udid": udid}))
+    if act == "adb_push_cert":
+        return _call(lambda: _cli().post("/api/v1/setup/adb/push-cert", {"serial": serial}))
+    if act == "adb_reverse":
+        return _call(lambda: _cli().post("/api/v1/setup/adb/reverse", {"serial": serial, "enabled": True if enabled is None else bool(enabled)}))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown spider_daemon action: {action!r}"}})
 
 
+# 2. Runtime settings (get / update)
 @mcp.tool()
-def settings_get() -> str:
-    """Get current Spider runtime settings (recording, ssl_passthrough, host/path filters, max_flows, redact, active_session)."""
-    return _call(lambda: _cli().get("/api/v1/settings"))
-
-
-@mcp.tool()
-def settings_update(
+def spider_settings(
+    action: str = "get",
     recording: bool | None = None,
     no_caching: bool | None = None,
     local_capture: bool | None = None,
@@ -87,7 +240,14 @@ def settings_update(
     redact: bool | None = None,
     active_session: str | None = None,
 ) -> str:
-    """Update Spider runtime settings (hot-applied immediately: upstream, no_caching, local_capture, socks_port, reverse_proxies, dns_spoofing, access_control, throttle, mTLS, TLS keylog)."""
+    """Get or hot-update Spider runtime settings (`action`: 'get' | 'update').
+
+    Supports recording, no_caching, upstream_proxy chaining, local_capture, socks_port,
+    reverse_proxies, dns_spoofing, access_control, throttle, mTLS client_certs, tls_keylog_path,
+    ssl_passthrough, filters, redact, and active_session.
+    """
+    if (action or "get").lower() == "get":
+        return _call(lambda: _cli().get("/api/v1/settings"))
     patch = {
         k: v
         for k, v in {
@@ -119,67 +279,46 @@ def settings_update(
     return _call(lambda: _cli().patch("/api/v1/settings", patch))
 
 
-# ---------------------------------------------------------------- Marks & Baseline
-@mcp.tool()
-def mark_create(name: str | None = None, session: str | None = None) -> str:
-    """Create a named action time-window mark before triggering a test action."""
-    return _call(lambda: _cli().post("/api/v1/marks", {"name": name, "session": session}))
-
-
-@mcp.tool()
-def mark_list(session: str | None = None) -> str:
-    """List saved action time-window marks."""
-    return _call(lambda: _cli().get("/api/v1/marks", params={"session": session}))
-
-
-@mcp.tool()
-def baseline_record(
-    since: str | None = None,
-    since_mark: str | None = None,
-    session: str | None = None,
-) -> str:
-    """Record idle/background endpoints into the baseline noise list for later filtering."""
-    return _call(lambda: _cli().post("/api/v1/baseline", {"since": since, "since_mark": since_mark, "session": session}))
-
-
-@mcp.tool()
-def baseline_clear(session: str | None = None) -> str:
-    """Clear recorded baseline endpoints."""
-    return _call(lambda: _cli().delete("/api/v1/baseline", params={"session": session}))
-
-
-# ---------------------------------------------------------------- Flows
+# 3. Flows list + full-text Body/Header/LLM search
 @mcp.tool()
 def flows_list(
     host: str | None = None,
     method: str | None = None,
     path: str | None = None,
     status: str | None = None,
+    q: str | None = None,
+    body_q: str | None = None,
+    header_q: str | None = None,
     since: str | None = None,
     since_mark: str | None = None,
     between: str | None = None,
     exclude_baseline: bool = False,
     ws_only: bool = False,
+    llm_only: bool = False,
     mocked: bool = False,
     rule: str | None = None,
     session: str | None = None,
     limit: int = 20,
 ) -> str:
-    """List captured HTTP/HTTPS/WS flows (compact summaries to save tokens).
+    """List and search captured HTTP/HTTPS/WS/LLM flows (compact summaries to save tokens).
 
-    Use `since_mark` / `between` ('markA,markB') and `exclude_baseline=True` to isolate traffic
-    from a specific test action without background noise.
+    Supports full-text or `re:` regex search in request/response bodies (`body_q`) and headers (`header_q`),
+    filtering LLM/AI calls (`llm_only=True`), and isolating test actions via `since_mark`/`between` + `exclude_baseline=True`.
     """
     params = {
         "host": host,
         "method": method,
         "path": path,
         "status": status,
+        "q": q,
+        "body_q": body_q,
+        "header_q": header_q,
         "since": since,
         "since_mark": since_mark,
         "between": between,
         "exclude_baseline": "1" if exclude_baseline else None,
         "ws_only": "1" if ws_only else None,
+        "llm_only": "1" if llm_only else None,
         "mocked": "1" if mocked else None,
         "rule": rule,
         "session": session,
@@ -188,6 +327,7 @@ def flows_list(
     return _call(lambda: _cli().get("/api/v1/flows", params=params))
 
 
+# 4. Inspect single flow (with shape, path, GraphQL, Multipart, Cookies, LLM parsed chat)
 @mcp.tool()
 def flows_show(
     flow_id: str,
@@ -202,8 +342,9 @@ def flows_show(
 ) -> str:
     """Inspect a captured flow by ID (e.g. 'f12').
 
-    Pass `shape=True` to inspect a large JSON payload's compact schema first, or `path`
-    (e.g. '.data.user') to extract just the fields you need.
+    Pass `shape=True` to inspect a large JSON payload's compact schema first, or `path` (e.g. '.data.user')
+    to extract specific fields. LLM API calls automatically include a parsed `llm` summary (model, messages,
+    reassembled SSE text/thinking/tool_calls, token usage & cost estimate).
     """
     params: dict[str, Any] = {
         "view": "shape" if shape else ("full" if (headers or body) else "summary"),
@@ -219,13 +360,39 @@ def flows_show(
     return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}", params=params))
 
 
+# 5. Blocking wait for flow or rule hit
+@mcp.tool()
+def flows_wait(
+    match: str | None = None,
+    rule: str | None = None,
+    timeout: float = 30.0,
+    since: str | None = None,
+    status: str | None = None,
+    session: str | None = None,
+    mocked: bool = False,
+) -> str:
+    """Block until a matching flow is captured (by `match` pattern or `rule` ID) or timeout."""
+    payload = {
+        "match": match,
+        "rule": rule,
+        "timeout": timeout,
+        "since": since,
+        "status": status,
+        "session": session,
+        "mocked": mocked,
+    }
+    return _call(lambda: _cli().post("/api/v1/flows/wait", payload, timeout=timeout + 5))
+
+
+# 6. Flow Diff
 @mcp.tool()
 def flows_diff(flow_a: str, flow_b: str, redact: bool | None = None) -> str:
-    """Compare metadata, headers, and JSON body differences between two flows (e.g. before vs after mock)."""
+    """Compare metadata, headers, and JSON/text body differences between two captured flows."""
     params = {"a": flow_a, "b": flow_b, "redact": "1" if redact is True else None}
     return _call(lambda: _cli().get("/api/v1/flows/diff", params=params))
 
 
+# 7. Replay / Edit & Replay
 @mcp.tool()
 def flows_replay(
     flow_id: str,
@@ -252,18 +419,91 @@ def flows_replay(
     return _call(lambda: _cli().post(f"/api/v1/flows/{flow_id}/replay", payload, timeout=35))
 
 
+# 8. Compose new request (or import & send cURL)
 @mcp.tool()
-def flows_curl(flow_id: str) -> str:
-    """Generate a reproducible cURL command for a captured flow."""
-    return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/curl"))
+def flows_compose(
+    url: str | None = None,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: str | None = None,
+    body_json: Any = None,
+    curl: str | None = None,
+    session: str | None = None,
+) -> str:
+    """Compose and send a new HTTP/HTTPS request through Spider (supports URL/method/body or pasted `curl`)."""
+    payload = {
+        k: v
+        for k, v in {
+            "url": url,
+            "method": method,
+            "headers": headers,
+            "body": body,
+            "body_json": body_json,
+            "curl": curl,
+            "session": session,
+        }.items()
+        if v is not None
+    }
+    return _call(lambda: _cli().post("/api/v1/flows/compose", payload, timeout=35))
 
 
+# 9. Multi-language Code Generator (includes cURL)
+@mcp.tool()
+def flows_codegen(flow_id: str, lang: str = "curl") -> str:
+    """Generate runnable client code for a captured flow (`curl`, `python_httpx`, `python_requests`, `js_fetch`, `node_axios`, `go`, `swift`, `kotlin`, `rust`, `http_raw`)."""
+    return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/codegen", params={"lang": lang}))
+
+
+# 10. HAR & OpenAPI 3.0 Import / Export
+@mcp.tool()
+def flows_export(
+    action: str = "export_openapi",
+    fmt: str = "yaml",
+    host: str | None = None,
+    session: str | None = None,
+    title: str = "Spider Captured API",
+    har_json: dict[str, Any] | str | None = None,
+) -> str:
+    """Export captured traffic as OpenAPI 3.0 or HAR 1.2, or import a HAR archive for analysis.
+
+    Actions:
+    - `export_openapi`: infer OpenAPI 3.0.3 spec (`fmt`: 'yaml' | 'json')
+    - `export_har`: export HAR 1.2 JSON
+    - `import_har`: import a HAR 1.2 JSON dict or string (`har_json`, optional `session`)
+    """
+    act = (action or "export_openapi").lower()
+    if act == "export_openapi":
+        def _do():
+            return _cli().get_text(
+                "/api/v1/flows/export.openapi",
+                params={"host": host, "session": session, "title": title, "format": fmt},
+            )
+        try:
+            return _do()
+        except SpiderError as e:
+            if _AUTO_START and e.code == "DAEMON_NOT_RUNNING":
+                try:
+                    _start_headless_daemon()
+                    return _do()
+                except SpiderError as e2:
+                    return _dump(e2.to_dict())
+            return _dump(e.to_dict())
+    if act == "export_har":
+        return _call(lambda: _cli().get("/api/v1/flows/export.har", params={"host": host, "session": session}))
+    if act == "import_har":
+        payload = json.loads(har_json) if isinstance(har_json, str) else (har_json or {})
+        return _call(lambda: _cli().post("/api/v1/flows/import.har", payload, params={"session": session}))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown flows_export action: {action!r}"}})
+
+
+# 11. WebSocket messages
 @mcp.tool()
 def flows_ws_messages(flow_id: str, limit: int = 100, offset: int = 0) -> str:
-    """List captured WebSocket messages for a WebSocket flow."""
+    """List captured WebSocket frames for a WebSocket flow."""
     return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/ws", params={"limit": limit, "offset": offset}))
 
 
+# 12. Declarative Assertions
 @mcp.tool()
 def flows_assert(
     match: str | None = None,
@@ -307,39 +547,19 @@ def flows_assert(
     return _call(lambda: _cli().post("/api/v1/assert", payload))
 
 
-@mcp.tool()
-def flows_wait(
-    match: str | None = None,
-    rule: str | None = None,
-    timeout: float = 30.0,
-    since: str | None = None,
-    status: str | None = None,
-    session: str | None = None,
-    mocked: bool = False,
-) -> str:
-    """Wait until a matching flow is captured (by `match` pattern or `rule` ID) or timeout."""
-    payload = {
-        "match": match,
-        "rule": rule,
-        "timeout": timeout,
-        "since": since,
-        "status": status,
-        "session": session,
-        "mocked": mocked,
-    }
-    return _call(lambda: _cli().post("/api/v1/flows/wait", payload, timeout=timeout + 5))
-
-
+# 13. Clear captured flows
 @mcp.tool()
 def flows_clear(session: str | None = None) -> str:
     """Clear captured flows (all or scoped to a session)."""
     return _call(lambda: _cli().delete("/api/v1/flows", params={"session": session}))
 
 
-# ---------------------------------------------------------------- Rules
+# 14. Create Mock / Patch / Map Local / Map Remote / Rewrite / WS / VCR rule
 @mcp.tool()
 def mock_add(
-    match: str,
+    match: str | None = None,
+    from_flow_id: str | None = None,
+    vcr: bool = False,
     body_json: Any = None,
     body: str | None = None,
     patch: list[str] | None = None,
@@ -375,12 +595,42 @@ def mock_add(
     session: str | None = None,
     disabled: bool = False,
 ) -> str:
-    """Add a mock / patch / fault / request-rewrite / map-remote / map-local / WebSocket rule (returns compact summary).
+    """Create a mock / patch / fault / rewrite / map_remote / map_local / ws_mock / LLM VCR rule.
 
-    Supports matching request bodies via `match_body` (substring/glob/re:) and `match_body_json`
-    (e.g. `{".operationName": "GetUser"}`), forwarding via `map_remote`, serving local files/dirs
-    via `map_local`, and rewriting upstream requests via `req_headers`/`req_patch`.
+    - Provide `match` (e.g. `'GET */api/user/*'`) for a fresh rule;
+    - Or pass `from_flow_id='f12'` (with optional `patch`/`merge`, or `vcr=True` to record an exact JSON/SSE LLM VCR replay rule!).
     """
+    if from_flow_id:
+        if vcr:
+            payload = {
+                k: v
+                for k, v in {
+                    "name": name,
+                    "group": group,
+                    "session": session,
+                    "times": times,
+                    "ttl": ttl if ttl != config.DEFAULT_TTL else "0",
+                }.items()
+                if v is not None
+            }
+            return _call(lambda: _cli().post(f"/api/v1/rules/vcr-from-flow/{from_flow_id}", payload))
+        payload = {
+            "patch": patch or [],
+            "merge": merge,
+            "status": status,
+            "delay_ms": delay_ms,
+            "times": times,
+            "ttl": ttl,
+            "name": name,
+            "group": group,
+            "session": session,
+            "enabled": not disabled,
+        }
+        return _call(lambda: _cli().post(f"/api/v1/rules/from-flow/{from_flow_id}", payload))
+
+    if not match:
+        return _dump({"error": {"code": "INVALID_ARGS", "message": "provide either `match` or `from_flow_id`"}})
+
     def _do():
         ml = str(Path(map_local).expanduser().resolve()) if map_local else None
         payload = build_rule(
@@ -425,267 +675,167 @@ def mock_add(
     return _call(_do)
 
 
+# 15. List or inspect mock rules
 @mcp.tool()
-def mock_show(rule_id: str) -> str:
-    """Get full details (including match config and full action/body) of a mock rule."""
-    return _call(lambda: _cli().get(f"/api/v1/rules/{rule_id}"))
-
-
-@mcp.tool()
-def mock_update(
-    rule_id: str,
-    name: str | None = None,
-    group: str | None = None,
-    session: str | None = None,
-    priority: int | None = None,
-    times: int | None = None,
-    ttl: str | None = None,
-    enabled: bool | None = None,
-    reset_hits: bool = False,
-    match: dict[str, Any] | str | None = None,
-    action: dict[str, Any] | None = None,
-) -> str:
-    """Update an existing mock rule's match, action, metadata, TTL, enabled state, or reset its hit counter."""
-    payload = {
-        k: v
-        for k, v in {
-            "name": name,
-            "group": group,
-            "session": session,
-            "priority": priority,
-            "times": times,
-            "ttl": ttl,
-            "enabled": enabled,
-            "match": match,
-            "action": action,
-        }.items()
-        if v is not None
-    }
-    if reset_hits:
-        payload["reset_hits"] = True
-    return _call(lambda: _cli().patch(f"/api/v1/rules/{rule_id}", payload))
-
-
-@mcp.tool()
-def mock_batch(
-    op: str,
-    rules: list[dict[str, Any]] | None = None,
-    ids: list[str] | None = None,
+def mock_list(
+    rule_id: str | None = None,
+    status: str | None = None,
     group: str | None = None,
     session: str | None = None,
 ) -> str:
-    """Batch create, enable, disable, or delete rules in one API call (`op`: create|enable|disable|delete)."""
-    payload: dict[str, Any] = {"op": op, "source": "mcp"}
-    if rules is not None:
-        payload["rules"] = rules
-    if ids is not None:
-        payload["ids"] = ids
-    if group is not None:
-        payload["group"] = group
-    if session is not None:
-        payload["session"] = session
-    return _call(lambda: _cli().post("/api/v1/rules/batch", payload))
-
-
-@mcp.tool()
-def mock_load_yaml(
-    yaml_text: str,
-    group: str | None = None,
-    session: str | None = None,
-    disabled: bool = False,
-) -> str:
-    """Batch-load mock rules from a YAML string."""
-    payload = {"yaml": yaml_text, "group": group, "session": session, "disabled": disabled}
-    return _call(lambda: _cli().post("/api/v1/rules/import.yaml", payload))
-
-
-@mcp.tool()
-def mock_dump_yaml(group: str | None = None, session: str | None = None) -> str:
-    """Export current mock rules as YAML text."""
-    try:
-        return _cli().get_text("/api/v1/rules/export.yaml", params={"group": group, "session": session})
-    except SpiderError as e:
-        return _dump(e.to_dict())
-
-
-@mcp.tool()
-def mock_from_flow(
-    flow_id: str,
-    patch: list[str] | None = None,
-    merge: dict[str, Any] | None = None,
-    status: int | None = None,
-    delay_ms: int | None = None,
-    times: int | None = None,
-    ttl: str = config.DEFAULT_TTL,
-    name: str | None = None,
-    group: str | None = None,
-    session: str | None = None,
-    disabled: bool = False,
-) -> str:
-    """Create a mock rule based on an existing captured flow (full replace or JSON patch)."""
-    payload = {
-        "patch": patch or [],
-        "merge": merge,
-        "status": status,
-        "delay_ms": delay_ms,
-        "times": times,
-        "ttl": ttl,
-        "name": name,
-        "group": group,
-        "session": session,
-        "enabled": not disabled,
-    }
-    return _call(lambda: _cli().post(f"/api/v1/rules/from-flow/{flow_id}", payload))
-
-
-@mcp.tool()
-def mock_list(status: str | None = None, group: str | None = None, session: str | None = None) -> str:
-    """List mock rules (compact summaries; filter by status, group, or session)."""
+    """List mock rules (compact summaries) or pass `rule_id` to inspect one rule's full match/action details."""
+    if rule_id:
+        return _call(lambda: _cli().get(f"/api/v1/rules/{rule_id}"))
     return _call(
         lambda: _cli().get("/api/v1/rules", params={"status": status, "group": group, "session": session, "compact": "1"})
     )
 
 
+# 16. Manage existing mock rules (update/toggle/solo/remove/hits/wait/batch/yaml)
 @mcp.tool()
-def mock_solo(rule_id: str, all_rules: bool = False) -> str:
-    """Enable one rule exclusively and disable competing rules (same group or URL, or all_rules=True)."""
-    return _call(lambda: _cli().post(f"/api/v1/rules/{rule_id}/solo", {"all": all_rules}))
-
-
-@mcp.tool()
-def mock_wait(rule_id: str, timeout: float = 30.0, since: str | None = None) -> str:
-    """Block until a request hits `rule_id` and return the matched flow summary."""
-    return _call(
-        lambda: _cli().post("/api/v1/flows/wait", {"rule": rule_id, "timeout": timeout, "since": since}, timeout=timeout + 5)
-    )
-
-
-@mcp.tool()
-def mock_hits(rule_id: str) -> str:
-    """Check how many times a rule was hit and which flow IDs matched it."""
-    return _call(lambda: _cli().get(f"/api/v1/rules/{rule_id}/hits"))
-
-
-@mcp.tool()
-def mock_toggle(rule_id: str, enabled: bool) -> str:
-    """Enable or disable a mock rule (returns compact summary)."""
-    def _do():
-        r = _cli().patch(f"/api/v1/rules/{rule_id}", {"enabled": enabled})
-        return {k: r.get(k) for k in ("id", "name", "group", "session", "status", "enabled", "hits", "times")}
-
-    return _call(_do)
-
-
-@mcp.tool()
-def mock_remove(
+def mock_manage(
+    action: str,
     rule_id: str | None = None,
+    enabled: bool | None = None,
+    all_rules: bool = False,
     group: str | None = None,
     session: str | None = None,
-    all_rules: bool = False,
+    ids: list[str] | None = None,
+    rules: list[dict[str, Any]] | None = None,
+    yaml_text: str | None = None,
+    disabled: bool = False,
+    name: str | None = None,
+    priority: int | None = None,
+    times: int | None = None,
+    ttl: str | None = None,
+    reset_hits: bool = False,
+    match: dict[str, Any] | str | None = None,
+    rule_action: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+    since: str | None = None,
 ) -> str:
-    """Delete a mock rule by ID, all rules in a `group`/`session`, or set `all_rules=True` to clear all."""
-    if all_rules or group or session:
-        return _call(lambda: _cli().delete("/api/v1/rules", params={"group": group, "session": session}))
-    if not rule_id:
-        return _dump({"error": {"code": "INVALID_ARGS", "message": "provide rule_id, group, session, or set all_rules=True"}})
-    return _call(lambda: _cli().delete(f"/api/v1/rules/{rule_id}"))
+    """Manage mock rules.
 
-
-@mcp.tool()
-def flows_compose(
-    url: str | None = None,
-    method: str = "GET",
-    headers: dict[str, str] | None = None,
-    body: str | None = None,
-    body_json: Any = None,
-    curl: str | None = None,
-    session: str | None = None,
-) -> str:
-    """Compose and send a new HTTP/HTTPS request through Spider (supports raw URL/method/body or a pasted cURL command)."""
-    payload = {
-        k: v
-        for k, v in {
-            "url": url,
-            "method": method,
-            "headers": headers,
-            "body": body,
-            "body_json": body_json,
-            "curl": curl,
-            "session": session,
-        }.items()
-        if v is not None
-    }
-    return _call(lambda: _cli().post("/api/v1/flows/compose", payload, timeout=35))
-
-
-@mcp.tool()
-def flows_codegen(flow_id: str, lang: str = "python_httpx") -> str:
-    """Generate runnable client code for a captured flow (curl, python_httpx, python_requests, js_fetch, node_axios, go, swift, kotlin, rust, http_raw)."""
-    return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/codegen", params={"lang": lang}))
-
-
-@mcp.tool()
-def flows_export_openapi(
-    host: str | None = None,
-    session: str | None = None,
-    title: str = "Spider Captured API",
-    fmt: str = "yaml",
-) -> str:
-    """Export captured flows as an OpenAPI 3.0.3 YAML or JSON specification."""
-    try:
-        return _cli().get_text(
-            "/api/v1/flows/export.openapi",
-            params={"host": host, "session": session, "title": title, "format": fmt},
+    Actions: `update`, `toggle`, `solo`, `remove`, `hits`, `wait`, `batch_create`, `batch_enable`,
+    `batch_disable`, `batch_delete`, `load_yaml`, `dump_yaml`.
+    """
+    act = (action or "").lower()
+    if act == "toggle":
+        return _call(lambda: _cli().patch(f"/api/v1/rules/{rule_id}", {"enabled": bool(enabled)}))
+    if act == "update":
+        payload = {
+            k: v
+            for k, v in {
+                "name": name,
+                "group": group,
+                "session": session,
+                "priority": priority,
+                "times": times,
+                "ttl": ttl,
+                "enabled": enabled,
+                "match": match,
+                "action": rule_action,
+            }.items()
+            if v is not None
+        }
+        if reset_hits:
+            payload["reset_hits"] = True
+        return _call(lambda: _cli().patch(f"/api/v1/rules/{rule_id}", payload))
+    if act == "solo":
+        return _call(lambda: _cli().post(f"/api/v1/rules/{rule_id}/solo", {"all": all_rules}))
+    if act == "hits":
+        return _call(lambda: _cli().get(f"/api/v1/rules/{rule_id}/hits"))
+    if act == "wait":
+        return _call(
+            lambda: _cli().post(
+                "/api/v1/flows/wait", {"rule": rule_id, "timeout": timeout, "since": since}, timeout=timeout + 5
+            )
         )
-    except SpiderError as e:
-        return _dump(e.to_dict())
+    if act == "remove":
+        if all_rules or group or session:
+            return _call(lambda: _cli().delete("/api/v1/rules", params={"group": group, "session": session}))
+        return _call(lambda: _cli().delete(f"/api/v1/rules/{rule_id}"))
+    if act.startswith("batch_"):
+        op = act.split("_", 1)[1]
+        payload: dict[str, Any] = {"op": op, "source": "mcp"}
+        if rules is not None:
+            payload["rules"] = rules
+        if ids is not None:
+            payload["ids"] = ids
+        if group is not None:
+            payload["group"] = group
+        if session is not None:
+            payload["session"] = session
+        return _call(lambda: _cli().post("/api/v1/rules/batch", payload))
+    if act == "load_yaml":
+        return _call(
+            lambda: _cli().post(
+                "/api/v1/rules/import.yaml",
+                {"yaml": yaml_text or "", "group": group, "session": session, "disabled": disabled},
+            )
+        )
+    if act == "dump_yaml":
+        try:
+            return _cli().get_text("/api/v1/rules/export.yaml", params={"group": group, "session": session})
+        except SpiderError as e:
+            return _dump(e.to_dict())
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown mock_manage action: {action!r}"}})
 
 
-# ---------------------------------------------------------------- Breakpoints
+# 17. Time-window Marks
 @mcp.tool()
-def breakpoint_add(
-    match: str,
+def spider_mark(
+    action: str = "create",
+    name: str | None = None,
+    ref: str | None = None,
+    session: str | None = None,
+) -> str:
+    """Manage action time-window marks (`action`: 'create' | 'list' | 'delete' | 'clear')."""
+    act = (action or "create").lower()
+    if act == "create":
+        return _call(lambda: _cli().post("/api/v1/marks", {"name": name, "session": session}))
+    if act == "list":
+        return _call(lambda: _cli().get("/api/v1/marks", params={"session": session}))
+    if act == "delete":
+        return _call(lambda: _cli().delete(f"/api/v1/marks/{ref or name}"))
+    if act == "clear":
+        return _call(lambda: _cli().delete("/api/v1/marks", params={"session": session}))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown spider_mark action: {action!r}"}})
+
+
+# 18. Baseline noise filter
+@mcp.tool()
+def spider_baseline(
+    action: str = "record",
+    since: str | None = None,
+    since_mark: str | None = None,
+    session: str | None = None,
+) -> str:
+    """Manage background traffic baseline for denoising (`action`: 'record' | 'list' | 'clear')."""
+    act = (action or "record").lower()
+    if act == "record":
+        return _call(
+            lambda: _cli().post("/api/v1/baseline", {"since": since, "since_mark": since_mark, "session": session})
+        )
+    if act == "list":
+        return _call(lambda: _cli().get("/api/v1/baseline", params={"session": session}))
+    if act == "clear":
+        return _call(lambda: _cli().delete("/api/v1/baseline", params={"session": session}))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown spider_baseline action: {action!r}"}})
+
+
+# 19. Interactive Breakpoints (rules + headless pending resolution)
+@mcp.tool()
+def spider_breakpoint(
+    action: str = "list",
+    bp_id: str | None = None,
+    pending_id: str | None = None,
+    match: str | None = None,
     on_request: bool = True,
     on_response: bool = False,
     name: str | None = None,
-) -> str:
-    """Create a breakpoint rule to pause matching HTTP requests and/or responses for live inspection and editing."""
-    return _call(
-        lambda: _cli().post(
-            "/api/v1/breakpoints",
-            {"match": match, "on_request": on_request, "on_response": on_response, "name": name},
-        )
-    )
-
-
-@mcp.tool()
-def breakpoint_list() -> str:
-    """List all configured breakpoint rules."""
-    return _call(lambda: _cli().get("/api/v1/breakpoints"))
-
-
-@mcp.tool()
-def breakpoint_toggle(bp_id: str, enabled: bool) -> str:
-    """Enable or disable a breakpoint rule."""
-    return _call(lambda: _cli().patch(f"/api/v1/breakpoints/{bp_id}", {"enabled": enabled}))
-
-
-@mcp.tool()
-def breakpoint_remove(bp_id: str) -> str:
-    """Delete a breakpoint rule by ID."""
-    return _call(lambda: _cli().delete(f"/api/v1/breakpoints/{bp_id}"))
-
-
-@mcp.tool()
-def breakpoint_pending() -> str:
-    """List currently paused flows waiting at a breakpoint (with full request/response snapshots)."""
-    return _call(lambda: _cli().get("/api/v1/breakpoints/pending"))
-
-
-@mcp.tool()
-def breakpoint_resolve(
-    pending_id: str,
-    action: str = "continue",
+    enabled: bool | None = None,
+    resolve_action: str = "continue",
     method: str | None = None,
     url: str | None = None,
     status: int | None = None,
@@ -693,73 +843,237 @@ def breakpoint_resolve(
     body: str | None = None,
     body_json: Any = None,
 ) -> str:
-    """Resolve a paused breakpoint (`action`: continue | original | drop | abort) with optional edits."""
-    payload = {
-        k: v
-        for k, v in {
-            "action": action,
-            "method": method,
-            "url": url,
-            "status": status,
-            "headers": headers,
-            "body": body,
-            "body_json": body_json,
-        }.items()
-        if v is not None
-    }
-    return _call(lambda: _cli().post(f"/api/v1/breakpoints/pending/{pending_id}/resolve", payload))
+    """Manage interactive breakpoints and resolve paused flows headlessly.
+
+    Actions: `add`, `list`, `toggle`, `remove`, `pending`, `resolve` (`resolve_action`: continue|original|drop|abort), `resolve_all`.
+    """
+    act = (action or "list").lower()
+    if act == "add":
+        return _call(
+            lambda: _cli().post(
+                "/api/v1/breakpoints",
+                {"match": match, "on_request": on_request, "on_response": on_response, "name": name},
+            )
+        )
+    if act == "list":
+        return _call(lambda: _cli().get("/api/v1/breakpoints"))
+    if act == "toggle":
+        return _call(lambda: _cli().patch(f"/api/v1/breakpoints/{bp_id}", {"enabled": bool(enabled)}))
+    if act == "remove":
+        return _call(lambda: _cli().delete(f"/api/v1/breakpoints/{bp_id}"))
+    if act == "pending":
+        return _call(lambda: _cli().get("/api/v1/breakpoints/pending"))
+    if act == "resolve":
+        payload = {
+            k: v
+            for k, v in {
+                "action": resolve_action,
+                "method": method,
+                "url": url,
+                "status": status,
+                "headers": headers,
+                "body": body,
+                "body_json": body_json,
+            }.items()
+            if v is not None
+        }
+        return _call(lambda: _cli().post(f"/api/v1/breakpoints/pending/{pending_id}/resolve", payload))
+    if act == "resolve_all":
+        return _call(lambda: _cli().post("/api/v1/breakpoints/pending/resolve-all", {"action": resolve_action or "original"}))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown spider_breakpoint action: {action!r}"}})
 
 
-# ---------------------------------------------------------------- Programmable Scripts
+# 20. Programmable Python Scripts
 @mcp.tool()
-def script_add(
-    match: str,
-    code: str,
+def spider_script(
+    action: str = "list",
+    script_id: str | None = None,
+    match: str | None = None,
+    code: str | None = None,
     name: str | None = None,
     lang: str = "python",
-    enabled: bool = True,
-) -> str:
-    """Create a programmable Python script with `on_request(flow, ctx)`, `on_response(flow, ctx)`, or `on_ws(msg, flow, ctx)` hooks."""
-    return _call(
-        lambda: _cli().post(
-            "/api/v1/scripts",
-            {"match": match, "code": code, "name": name, "lang": lang, "enabled": enabled},
-        )
-    )
-
-
-@mcp.tool()
-def script_list() -> str:
-    """List programmable scripts with their detected hooks, hit counts, and last error."""
-    return _call(lambda: _cli().get("/api/v1/scripts"))
-
-
-@mcp.tool()
-def script_update(
-    script_id: str,
-    code: str | None = None,
-    match: str | None = None,
-    name: str | None = None,
     enabled: bool | None = None,
+    limit: int = 100,
 ) -> str:
-    """Hot-reload and update a script's code, match condition, name, or enabled state."""
-    payload = {k: v for k, v in {"code": code, "match": match, "name": name, "enabled": enabled}.items() if v is not None}
-    return _call(lambda: _cli().patch(f"/api/v1/scripts/{script_id}", payload))
+    """Manage programmable Python scripts (`on_request`, `on_response`, `on_ws`) and console logs.
+
+    Actions: `add`, `list` (compact metadata without full code), `get` (single script with full code),
+    `update` (hot-reload), `remove`, `logs`, `clear_logs`, `templates`.
+    """
+    act = (action or "list").lower()
+    if act == "add":
+        return _call(
+            lambda: _cli().post(
+                "/api/v1/scripts",
+                {
+                    "match": match or "*",
+                    "code": code or "",
+                    "name": name,
+                    "lang": lang,
+                    "enabled": True if enabled is None else bool(enabled),
+                },
+            )
+        )
+    if act == "list":
+        def _compact_list():
+            res = _cli().get("/api/v1/scripts")
+            res["items"] = [{k: v for k, v in s.items() if k != "code"} for s in res.get("items") or []]
+            return res
+        return _call(_compact_list)
+    if act == "get":
+        return _call(lambda: _cli().get(f"/api/v1/scripts/{script_id}"))
+    if act == "update":
+        payload = {k: v for k, v in {"code": code, "match": match, "name": name, "enabled": enabled}.items() if v is not None}
+        return _call(lambda: _cli().patch(f"/api/v1/scripts/{script_id}", payload))
+    if act == "remove":
+        return _call(lambda: _cli().delete(f"/api/v1/scripts/{script_id}"))
+    if act == "logs":
+        return _call(lambda: _cli().get("/api/v1/scripts/logs", params={"script_id": script_id, "limit": limit}))
+    if act == "clear_logs":
+        return _call(lambda: _cli().delete("/api/v1/scripts/logs", params={"script_id": script_id}))
+    if act == "templates":
+        return _call(lambda: _cli().get("/api/v1/scripts/templates"))
+    return _dump({"error": {"code": "INVALID_ARGS", "message": f"unknown spider_script action: {action!r}"}})
 
 
-@mcp.tool()
+# ---------------------------------------------------------------- Python compatibility wrappers (NOT registered as MCP tools)
+def spider_status() -> str:
+    return spider_daemon(action="status")
+
+
+def settings_get() -> str:
+    return spider_settings(action="get")
+
+
+def settings_update(**kwargs) -> str:
+    return spider_settings(action="update", **kwargs)
+
+
+def mark_create(name: str | None = None, session: str | None = None) -> str:
+    return spider_mark(action="create", name=name, session=session)
+
+
+def mark_list(session: str | None = None) -> str:
+    return spider_mark(action="list", session=session)
+
+
+def baseline_record(since: str | None = None, since_mark: str | None = None, session: str | None = None) -> str:
+    return spider_baseline(action="record", since=since, since_mark=since_mark, session=session)
+
+
+def baseline_clear(session: str | None = None) -> str:
+    return spider_baseline(action="clear", session=session)
+
+
+def flows_curl(flow_id: str) -> str:
+    return _call(lambda: _cli().get(f"/api/v1/flows/{flow_id}/curl"))
+
+
+def flows_export_openapi(host: str | None = None, session: str | None = None, title: str = "Spider Captured API", fmt: str = "yaml") -> str:
+    return flows_export(action="export_openapi", fmt=fmt, host=host, session=session, title=title)
+
+
+def mock_show(rule_id: str) -> str:
+    return mock_list(rule_id=rule_id)
+
+
+def mock_update(rule_id: str, **kwargs) -> str:
+    if "action" in kwargs:
+        kwargs["rule_action"] = kwargs.pop("action")
+    return mock_manage(action="update", rule_id=rule_id, **kwargs)
+
+
+def mock_batch(op: str, **kwargs) -> str:
+    return mock_manage(action=f"batch_{op}", **kwargs)
+
+
+def mock_load_yaml(yaml_text: str, group: str | None = None, session: str | None = None, disabled: bool = False) -> str:
+    return mock_manage(action="load_yaml", yaml_text=yaml_text, group=group, session=session, disabled=disabled)
+
+
+def mock_dump_yaml(group: str | None = None, session: str | None = None) -> str:
+    return mock_manage(action="dump_yaml", group=group, session=session)
+
+
+def mock_from_flow(flow_id: str, **kwargs) -> str:
+    return mock_add(from_flow_id=flow_id, **kwargs)
+
+
+def mock_solo(rule_id: str, all_rules: bool = False) -> str:
+    return mock_manage(action="solo", rule_id=rule_id, all_rules=all_rules)
+
+
+def mock_wait(rule_id: str, timeout: float = 30.0, since: str | None = None) -> str:
+    return mock_manage(action="wait", rule_id=rule_id, timeout=timeout, since=since)
+
+
+def mock_hits(rule_id: str) -> str:
+    return mock_manage(action="hits", rule_id=rule_id)
+
+
+def mock_toggle(rule_id: str, enabled: bool) -> str:
+    return mock_manage(action="toggle", rule_id=rule_id, enabled=enabled)
+
+
+def mock_remove(rule_id: str | None = None, group: str | None = None, session: str | None = None, all_rules: bool = False) -> str:
+    return mock_manage(action="remove", rule_id=rule_id, group=group, session=session, all_rules=all_rules)
+
+
+def breakpoint_add(match: str, on_request: bool = True, on_response: bool = False, name: str | None = None) -> str:
+    return spider_breakpoint(action="add", match=match, on_request=on_request, on_response=on_response, name=name)
+
+
+def breakpoint_list() -> str:
+    return spider_breakpoint(action="list")
+
+
+def breakpoint_toggle(bp_id: str, enabled: bool) -> str:
+    return spider_breakpoint(action="toggle", bp_id=bp_id, enabled=enabled)
+
+
+def breakpoint_remove(bp_id: str) -> str:
+    return spider_breakpoint(action="remove", bp_id=bp_id)
+
+
+def breakpoint_pending() -> str:
+    return spider_breakpoint(action="pending")
+
+
+def breakpoint_resolve(pending_id: str, action: str = "continue", **kwargs) -> str:
+    return spider_breakpoint(action="resolve", pending_id=pending_id, resolve_action=action, **kwargs)
+
+
+def script_add(match: str, code: str, name: str | None = None, lang: str = "python", enabled: bool = True) -> str:
+    return spider_script(action="add", match=match, code=code, name=name, lang=lang, enabled=enabled)
+
+
+def script_list() -> str:
+    return spider_script(action="list")
+
+
+def script_update(script_id: str, **kwargs) -> str:
+    return spider_script(action="update", script_id=script_id, **kwargs)
+
+
 def script_remove(script_id: str) -> str:
-    """Delete a programmable script."""
-    return _call(lambda: _cli().delete(f"/api/v1/scripts/{script_id}"))
+    return spider_script(action="remove", script_id=script_id)
 
 
-@mcp.tool()
 def script_logs(script_id: str | None = None, limit: int = 100) -> str:
-    """Read recent console logs emitted by scripts via `ctx.log(...)` or `print(...)`."""
-    return _call(lambda: _cli().get("/api/v1/scripts/logs", params={"script_id": script_id, "limit": limit}))
+    return spider_script(action="logs", script_id=script_id, limit=limit)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    global _AUTO_START
+    ap = argparse.ArgumentParser(prog="spider-mcp", add_help=True)
+    ap.add_argument(
+        "--no-auto-start",
+        action="store_true",
+        help="Disable automatic headless daemon startup when Spider is not running.",
+    )
+    args, _ = ap.parse_known_args(argv)
+    if args.no_auto_start:
+        _AUTO_START = False
     mcp.run(transport="stdio")
 
 

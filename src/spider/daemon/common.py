@@ -19,8 +19,9 @@ from .analysis import (
     redact_body_bytes,
     redact_headers,
 )
+from .llm import parse_llm_flow
 from .patch import PatchError, get_path
-from .rules import glob_match, parse_match_spec, url_matches
+from .rules import compile_regex, glob_match, parse_match_spec, url_matches
 
 TEXT_TYPES = ("json", "xml", "text/", "javascript", "html", "x-www-form-urlencoded", "graphql", "csv", "yaml")
 
@@ -96,6 +97,15 @@ def summary(d: dict) -> dict:
         out["ws_count"] = d.get("ws_count") or 0
     if d.get("error"):
         out["error"] = d["error"]
+    lm = d.get("llm_meta")
+    if lm:
+        if isinstance(lm, str):
+            try:
+                lm = json.loads(lm)
+            except ValueError:
+                lm = None
+        if isinstance(lm, dict):
+            out["llm"] = lm
     return out
 
 
@@ -239,6 +249,17 @@ def flow_detail(
             resp["body"] = body_view(_read("resp", d.get("content_type")), d.get("content_type"), max_bytes)
         if resp:
             base["response"] = resp
+    if body:
+        req_ct = header_value(req_h, "content-type")
+        llm = parse_llm_flow(
+            host=d.get("host") or "",
+            path=d.get("path") or "",
+            req_body=_read("req", req_ct),
+            resp_body=_read("resp", d.get("content_type")),
+            resp_content_type=d.get("content_type"),
+        )
+        if llm:
+            base["llm"] = llm
     return base
 
 
@@ -321,6 +342,8 @@ def sql_filters(f: dict) -> tuple[list[str], list[Any]]:
         params.append(f["session"])
     if f.get("ws_only"):
         where.append("is_websocket = 1")
+    if f.get("llm_only"):
+        where.append("llm_meta IS NOT NULL")
     if f.get("after"):
         where.append("seq > ?")
         params.append(int(str(f["after"]).lstrip("f")))
@@ -367,7 +390,68 @@ def flow_pred(f: dict, s: dict) -> bool:
         return False
     if f.get("ws_only") and not s.get("is_websocket"):
         return False
+    if f.get("llm_only") and not s.get("llm_meta") and not s.get("llm"):
+        return False
     return True
+
+
+def _search_text_snippet(pattern: str, text: str, max_len: int = 120) -> str | None:
+    if not text or not pattern:
+        return None
+    if pattern.startswith("re:"):
+        m = compile_regex(pattern[3:]).search(text)
+        if not m:
+            return None
+        start = max(0, m.start() - 35)
+        end = min(len(text), m.end() + 65)
+        return text[start:end].replace("\n", " ")[:max_len]
+    low_t = text.lower()
+    low_p = pattern.lower()
+    idx = low_t.find(low_p)
+    if idx < 0:
+        return None
+    start = max(0, idx - 35)
+    end = min(len(text), idx + len(pattern) + 65)
+    return text[start:end].replace("\n", " ")[:max_len]
+
+
+def filter_flows_by_content(
+    store,
+    rows: list,
+    *,
+    body_q: str | None = None,
+    header_q: str | None = None,
+) -> list[dict[str, Any]]:
+    """Filter full SQLite flow rows by body_q and/or header_q (supports substring or 're:' regex)."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        d = dict(row)
+        contexts: list[str] = []
+        if header_q:
+            hdr_blob = "\n".join(
+                f"{k}: {v}"
+                for k, v in (json.loads(d.get("req_headers") or "[]") + json.loads(d.get("resp_headers") or "[]"))
+            )
+            snip = _search_text_snippet(header_q, hdr_blob)
+            if snip is None:
+                continue
+            contexts.append(f"header: {snip}")
+        if body_q:
+            resp_txt = store.read_body(row, "resp").decode("utf-8", errors="ignore")
+            snip = _search_text_snippet(body_q, resp_txt)
+            if snip is not None:
+                contexts.append(f"resp: {snip}")
+            else:
+                req_txt = store.read_body(row, "req").decode("utf-8", errors="ignore")
+                snip = _search_text_snippet(body_q, req_txt)
+                if snip is None:
+                    continue
+                contexts.append(f"req: {snip}")
+        item = summary(d)
+        if contexts:
+            item["match_context"] = " | ".join(contexts)
+        out.append(item)
+    return out
 
 
 def match_spec_pred(spec: str, s: dict) -> bool:

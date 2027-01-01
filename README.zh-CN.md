@@ -48,13 +48,14 @@ args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"
 ```
 
 <details>
-<summary>查看已暴露的 45+ MCP 工具与只读资源</summary>
+<summary>查看已暴露的 20 个高内聚 MCP 工具（支持无感冷启动自启）与只读资源</summary>
 
-- **流量、构造、导出与断言**：`spider_status`、`flows_list`、`flows_show`、`flows_wait`、`flows_diff`、`flows_replay`、`flows_compose`、`flows_curl`、`flows_codegen`、`flows_export_openapi`、`flows_ws_messages`、`flows_assert`、`flows_clear`
-- **Mock / 改写 / 映射规则**：`mock_add`、`mock_show`、`mock_update`、`mock_from_flow`、`mock_list`、`mock_solo`、`mock_wait`、`mock_hits`、`mock_toggle`、`mock_remove`、`mock_batch`、`mock_load_yaml`、`mock_dump_yaml`
-- **交互式断点（Breakpoints）**：`breakpoint_add`、`breakpoint_list`、`breakpoint_toggle`、`breakpoint_remove`、`breakpoint_pending`、`breakpoint_resolve`
-- **可编程 Python 脚本（Scripts）**：`script_add`、`script_list`、`script_update`、`script_remove`、`script_logs`
-- **标记、基线与配置**：`mark_create`、`mark_list`、`baseline_record`、`baseline_clear`、`settings_get`、`settings_update`
+> 首次调用任意 MCP 工具时，如 Spider 守护进程尚未启动，`spider-mcp` 会**自动在后台无头拉起**（传 `--no-auto-start` 可关闭）。
+
+- **守护进程、环境与配置**：`spider_daemon`（`status` / `start` / `stop` / `setup` 含 `exec_env` / `detect_upstream` / `sysproxy` / `lan` / `cert_install` / `ios_sim_cert` / `adb_reverse`）、`spider_settings`（`get` / `update`）
+- **流量、全文搜索、构造与导出**：`flows_list`（支持 `body_q` / `header_q` / `llm_only`）、`flows_show`（支持 `shape` / `path` 及 LLM 聚合对话）、`flows_wait`、`flows_diff`、`flows_replay`、`flows_compose`、`flows_codegen`、`flows_export`（OpenAPI 3.0 与 HAR 导入导出）、`flows_ws_messages`、`flows_assert`、`flows_clear`
+- **Mock 规则与 LLM VCR**：`mock_add`（8 种动作 + `from_flow_id` + `vcr=True`）、`mock_list`、`mock_manage`（`update` / `toggle` / `solo` / `remove` / `hits` / `wait` / `batch_*` / `load_yaml` / `dump_yaml`）
+- **标记、基线、断点与 Python 脚本**：`spider_mark`、`spider_baseline`、`spider_breakpoint`、`spider_script`
 - **只读资源与官方 Skill**：`spider://status`、`spider://rules/active`、`spider://schema/yaml`，以及 [skills/spider/SKILL.md](skills/spider/SKILL.md)
 - **CLI 自发现**（不用 MCP 时）：执行 `spider --help --json` 或 `spider mock schema --json`
 
@@ -80,6 +81,11 @@ args = ["--from", "git+https://github.com/yuqi-builder/Spider.git", "spider-mcp"
   - **10 语言 Code Generator**：将任意抓包流量一键生成为 `cURL`、`Python (httpx / requests)`、`JavaScript (fetch)`、`Node.js (axios)`、`Go`、`Swift`、`Kotlin`、`Rust`、`Raw HTTP`。
   - **OpenAPI 3.0.3 与 HAR 1.2**：自动归一化路径参数并推断 JSON Schema 导出 OpenAPI 3.0 YAML/JSON；支持 HAR 1.2 导入导出、**Flow Diff**、**Replay / Edit & Replay**、JSON **`--shape`** 摘要。
   - **声明式断言与基线去噪**：`spider expect`（失败退出码 `5`）、时间点标记 `spider mark`、背景噪音基线 `spider baseline`。
+- **LLM / AI 流量专享解析器与一键 VCR Mock**：
+  - 自动识别 **OpenAI（Chat Completions / Responses）**、**Anthropic Messages**、**Google Gemini**、**DeepSeek**、**Ollama** 等大模型接口，自动拼装流式 SSE 分片为清晰的 **System / User / Assistant / Thinking / Tool Calls** 对话视图，并统计 **Token 用量与估算成本**。
+  - **一键 LLM VCR 回放（`spider mock vcr <id>` / `Save VCR Mock`）**：将任意抓到的 LLM JSON 或 SSE 流式响应保存为确定性回放规则，让 AI 应用与 Agent 自动化测试 0 费用、毫秒级返回。
+- **全局 Body / Header 全文搜索**：
+  - 支持在 Web UI、CLI（`--body-q` / `--header-q`）和 MCP 中按关键词或 `re:` 正则检索所有请求/响应正文与请求头，直接返回命中上下文摘要。
 - **全新三段式桌面控制台（`web/` + Tauri 2 `Spider.app`）**：
   - 基于 **React + TypeScript + Tailwind + CodeMirror 6 + TanStack Virtual** 重构：左侧域名树过滤、中间虚拟滚动高密度请求表 + 多维组合筛选栏、右侧/底部 **Request 与 Response 同屏双栏对照**。
   - **专享协议检查器**：独立 **Headers**、**Query**、**Cookies**、**Multipart Form-Data**、**GraphQL**（自动提取 OperationName 并格式化 Query/Variables）、**SSE**、**JSON Tree**、实时 **JSONPath** 筛选、**Shape**、**WebSocket**、**Raw** 视图。

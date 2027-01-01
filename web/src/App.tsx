@@ -50,10 +50,12 @@ export default function App() {
   const [selectedHost, setSelectedHost] = useState("");
   const [filters, setFilters] = useState<FlowFilters>({
     q: "",
+    searchScope: "url",
     method: "",
     status: "",
     mocked: false,
     wsOnly: false,
+    llmOnly: false,
     excludeBaseline: false,
     sinceMark: "",
   });
@@ -131,11 +133,17 @@ export default function App() {
     try {
       const params: Record<string, any> = { limit: 500 };
       if (selectedHost) params.host = selectedHost;
-      if (filters.q.trim()) params.q = filters.q.trim();
+      const qTrim = filters.q.trim();
+      if (qTrim) {
+        if (filters.searchScope === "body") params.body_q = qTrim;
+        else if (filters.searchScope === "headers") params.header_q = qTrim;
+        else params.q = qTrim;
+      }
       if (filters.method) params.method = filters.method;
       if (filters.status) params.status = filters.status;
       if (filters.mocked) params.mocked = "1";
       if (filters.wsOnly) params.ws_only = "1";
+      if (filters.llmOnly) params.llm_only = "1";
       if (filters.excludeBaseline) params.exclude_baseline = "1";
       if (filters.sinceMark) params.since_mark = filters.sinceMark;
       const data = await api.get<{ items: FlowSummary[] }>("/api/v1/flows", params);
@@ -245,6 +253,8 @@ export default function App() {
           if (filters.method && item.method !== filters.method) return prev;
           if (filters.mocked && !item.mocked_by) return prev;
           if (filters.wsOnly && !item.is_websocket) return prev;
+          if (filters.llmOnly && !item.llm) return prev;
+          if (filters.q && filters.searchScope !== "url") return prev;
           if (filters.q && !`${item.host}${item.path}`.toLowerCase().includes(filters.q.toLowerCase())) return prev;
           const without = prev.filter((x) => x.id !== item.id);
           return [item, ...without].slice(0, 1000);
@@ -326,7 +336,9 @@ export default function App() {
     filters.method,
     filters.mocked,
     filters.wsOnly,
+    filters.llmOnly,
     filters.q,
+    filters.searchScope,
     selectedFlowId,
     refreshFlows,
     refreshRules,
@@ -428,6 +440,14 @@ export default function App() {
             body: detail.request?.body?.text || "",
           },
         });
+      } else if (action === "vcr") {
+        try {
+          const rule = await api.post<RuleItem>(`/api/v1/rules/vcr-from-flow/${flow.id}`, {});
+          refreshRules();
+          showToast(`Saved VCR mock ${rule.id} (${rule.name || flow.id})`);
+        } catch (e: any) {
+          showToast(e?.message || "Failed to save VCR mock");
+        }
       } else if (action === "mock") {
         const detail = await api.get<FlowDetail>(`/api/v1/flows/${flow.id}`, { max_bytes: 65536 });
         setRuleModal({

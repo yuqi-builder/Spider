@@ -48,13 +48,14 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 ```
 
 <details>
-<summary>Exposed MCP Tools (45+) &amp; Read-Only Resources</summary>
+<summary>Exposed MCP Tools (20 High-Cohesion Tools + Auto-Start Headless Daemon)</summary>
 
-- **Flows, Compose, Exports & Assertions**: `spider_status`, `flows_list`, `flows_show`, `flows_wait`, `flows_diff`, `flows_replay`, `flows_compose`, `flows_curl`, `flows_codegen`, `flows_export_openapi`, `flows_ws_messages`, `flows_assert`, `flows_clear`
-- **Mock / Rewrite / Map Rules**: `mock_add`, `mock_show`, `mock_update`, `mock_from_flow`, `mock_list`, `mock_solo`, `mock_wait`, `mock_hits`, `mock_toggle`, `mock_remove`, `mock_batch`, `mock_load_yaml`, `mock_dump_yaml`
-- **Interactive Breakpoints**: `breakpoint_add`, `breakpoint_list`, `breakpoint_toggle`, `breakpoint_remove`, `breakpoint_pending`, `breakpoint_resolve`
-- **Programmable Python Scripts**: `script_add`, `script_list`, `script_update`, `script_remove`, `script_logs`
-- **Marks, Baselines & Settings**: `mark_create`, `mark_list`, `baseline_record`, `baseline_clear`, `settings_get`, `settings_update`
+> On first tool call, `spider-mcp` **automatically starts a headless Spider daemon** if one isn't already running (pass `--no-auto-start` to disable).
+
+- **Daemon, Setup & Settings**: `spider_daemon` (`status`, `start`, `stop`, `setup` w/ `exec_env`, `detect_upstream`, `sysproxy`, `lan`, `cert_install`, `ios_sim_cert`, `adb_reverse`), `spider_settings` (`get`/`update`)
+- **Flows, Full-Text Search, Compose & Exports**: `flows_list` (with `body_q` / `header_q` / `llm_only`), `flows_show` (with `shape`, `path`, & parsed LLM chat), `flows_wait`, `flows_diff`, `flows_replay`, `flows_compose`, `flows_codegen`, `flows_export` (OpenAPI 3.0 & HAR import/export), `flows_ws_messages`, `flows_assert`, `flows_clear`
+- **Mock Rules & LLM VCR**: `mock_add` (all 8 actions + `from_flow_id` + `vcr=True`), `mock_list`, `mock_manage` (`update`, `toggle`, `solo`, `remove`, `hits`, `wait`, `batch_*`, `load_yaml`, `dump_yaml`)
+- **Marks, Baselines, Breakpoints & Python Scripts**: `spider_mark`, `spider_baseline`, `spider_breakpoint`, `spider_script`
 - **Resources & Agent Skill**: `spider://status`, `spider://rules/active`, `spider://schema/yaml`, plus official [skills/spider/SKILL.md](skills/spider/SKILL.md)
 - **CLI Self-Discovery** (if not using MCP): run `spider --help --json` or `spider mock schema --json`
 
@@ -80,6 +81,11 @@ Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
   - **10-Language Code Generator**: Export any captured flow as `cURL`, `Python (httpx / requests)`, `JavaScript (fetch)`, `Node.js (axios)`, `Go`, `Swift`, `Kotlin`, `Rust`, or `Raw HTTP`.
   - **OpenAPI 3.0.3 & HAR 1.2 Export**: Infer OpenAPI 3.0 YAML/JSON specs (path parameter normalization + JSON schemas) from captured traffic, plus HAR 1.2 import/export, **Flow Diff**, **Replay / Edit & Replay**, and JSON **`--shape`** schema summaries.
   - **Declarative Assertions & Denoising**: `spider expect` (exits with code `5` on failure), timeline marks (`spider mark`), and background noise baselines (`spider baseline`).
+- **LLM / AI Traffic Inspector & 1-Click VCR Mock**:
+  - Automatically detects **OpenAI (Chat Completions & Responses)**, **Anthropic Messages**, **Google Gemini**, **DeepSeek**, **Ollama**, and OpenAI-compatible APIs — reassembling streaming SSE chunks into clean **System / User / Assistant / Thinking / Tool Calls** views with **Token usage & estimated cost**.
+  - **1-Click LLM VCR Replay (`spider mock vcr <id>` / `Save VCR Mock`)**: Turn any captured LLM JSON or SSE stream into a deterministic $0-cost, <5ms replay mock for AI app & agent testing.
+- **Full-Text Body & Header Search**:
+  - Search captured traffic across **Request/Response Bodies** (`--body-q` / `body_q`, supports `re:` regex) and **Headers** (`--header-q` / `header_q`) with matched context snippets — available in Web UI, CLI, and MCP.
 - **Modern Three-Pane Desktop Console (`web/` + Tauri 2 `Spider.app`)**:
   - Built with **React + TypeScript + Tailwind + CodeMirror 6 + TanStack Virtual**: Domain filter sidebar, virtualized high-density traffic table with multi-criteria filter bar, and **Dual-Split Request & Response Inspector** (view Request and Response side-by-side simultaneously).
   - **Rich Protocol Inspectors**: Dedicated **Headers**, **Query**, **Cookies**, **Multipart Form-Data**, **GraphQL** (operationName badge + formatted query/variables), **SSE**, **JSON Tree**, live **JSONPath** query filter, **Shape**, **WebSocket**, and **Raw** tabs.

@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS flows (
   session       TEXT DEFAULT 'default',
   is_websocket  INTEGER DEFAULT 0,
   ws_count      INTEGER DEFAULT 0,
-  mapped_to     TEXT
+  mapped_to     TEXT,
+  llm_meta      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_flows_ts ON flows(ts_start DESC);
 CREATE INDEX IF NOT EXISTS idx_flows_host_path ON flows(host, path);
@@ -130,7 +131,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 SUMMARY_COLS = (
     "seq, id, ts_start, ts_end, method, scheme, host, port, path, query, status, "
     "req_size, resp_size, content_type, duration_ms, error, mocked_by, "
-    "session, is_websocket, ws_count, mapped_to"
+    "session, is_websocket, ws_count, mapped_to, llm_meta"
 )
 
 
@@ -168,6 +169,8 @@ class Store:
             self.conn.execute("ALTER TABLE flows ADD COLUMN ws_count INTEGER DEFAULT 0")
         if "mapped_to" not in flow_cols:
             self.conn.execute("ALTER TABLE flows ADD COLUMN mapped_to TEXT")
+        if "llm_meta" not in flow_cols:
+            self.conn.execute("ALTER TABLE flows ADD COLUMN llm_meta TEXT")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_flows_session ON flows(session)")
 
     # ---------- sequences ----------
@@ -275,6 +278,11 @@ class Store:
         rec.setdefault("is_websocket", 0)
         rec.setdefault("ws_count", 0)
         rec.setdefault("mapped_to", None)
+        llm_meta = rec.get("llm_meta")
+        if isinstance(llm_meta, dict):
+            rec["llm_meta"] = json.dumps(llm_meta, ensure_ascii=False)
+        else:
+            rec.setdefault("llm_meta", None)
         rec.update(
             seq=seq,
             req_body=req_body,

@@ -54,6 +54,29 @@ class _TestUpstreamHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n).decode("utf-8", errors="replace") if n else ""
+        if self.path.startswith("/v1/chat/completions"):
+            if "weather" in raw.lower():
+                sse = (
+                    b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"Sunny 24C"}}]}\n\n'
+                    b'data: {"model":"gpt-4o","choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+            else:
+                sse = (
+                    b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"Hello "}}]}\n\n'
+                    b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"from LLM!"}}]}\n\n'
+                    b'data: {"model":"gpt-4o","choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Content-Length", str(len(sse)))
+            self.end_headers()
+            self.wfile.write(sse)
+            return
+        if self.path.startswith("/order-fail"):
+            self._reply({"code": "ORDER_EXPIRED", "detail": "order_8842 expired"}, status=400, extra_headers={"X-Trace-Id": "trace_998877"})
+            return
         try:
             parsed = json.loads(raw) if raw else None
         except ValueError:
@@ -325,3 +348,108 @@ def test_cli_env_and_exec(v12_env):
         check=True,
     )
     assert f"http://exec-sess:@127.0.0.1:{v12_env['proxy_port']} 1" in res_exec.stdout
+
+
+def test_body_header_search_llm_vcr_and_mcp_setup_har(v12_env):
+    with httpx.Client(proxy=v12_env["proxy"], timeout=10) as c:
+        r_fail = c.post(f"{v12_env['up']}/order-fail", json={"order_id": "order_8842"})
+        assert r_fail.status_code == 400
+
+        r_llm = c.post(
+            f"{v12_env['up']}/v1/chat/completions",
+            json={
+                "model": "gpt-4o",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Say hi"}],
+            },
+        )
+        assert r_llm.status_code == 200
+        assert "Hello " in r_llm.text
+
+    # 1. Body full-text & regex search
+    res_body = json.loads(mcp_srv.flows_list(body_q="ORDER_EXPIRED", limit=10))
+    assert res_body["total"] >= 1
+    assert any("ORDER_EXPIRED" in (f.get("match_context") or "") for f in res_body["items"])
+
+    res_rx = json.loads(mcp_srv.flows_list(body_q="re:order_\\d+", limit=10))
+    assert res_rx["total"] >= 1
+
+    # 2. Header search
+    res_hdr = json.loads(mcp_srv.flows_list(header_q="trace_998877", limit=10))
+    assert res_hdr["total"] >= 1
+    assert any("trace_998877" in (f.get("match_context") or "") for f in res_hdr["items"])
+
+    # 3. LLM-only filter & parsed detail
+    res_llm = json.loads(mcp_srv.flows_list(llm_only=True, limit=10))
+    assert res_llm["total"] >= 1
+    llm_flow = res_llm["items"][0]
+    assert llm_flow["llm"]["model"] == "gpt-4o"
+    assert llm_flow["llm"]["total_tokens"] == 20
+
+    detail = json.loads(mcp_srv.flows_show(flow_id=llm_flow["id"]))
+    assert detail["llm"]["assistant_text"] == "Hello from LLM!"
+    assert detail["llm"]["usage"]["total_tokens"] == 20
+
+    # 4. 1-click VCR Mock from TWO distinct LLM prompts (no collision — each matches its own user message!)
+    with httpx.Client(proxy=v12_env["proxy"], timeout=10) as c:
+        r_llm2 = c.post(
+            f"{v12_env['up']}/v1/chat/completions",
+            json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "What is the weather?"}]},
+        )
+        assert r_llm2.status_code == 200 and "Sunny 24C" in r_llm2.text
+
+    res_llm_all = json.loads(mcp_srv.flows_list(llm_only=True, limit=10))
+    llm_flow_2 = res_llm_all["items"][0]
+    vcr_rule_1 = json.loads(mcp_srv.mock_add(from_flow_id=llm_flow["id"], vcr=True))
+    vcr_rule_2 = json.loads(mcp_srv.mock_add(from_flow_id=llm_flow_2["id"], vcr=True))
+    assert vcr_rule_1["id"].startswith("m") and vcr_rule_2["id"].startswith("m")
+
+    with httpx.Client(proxy=v12_env["proxy"], timeout=10) as c:
+        r_vcr_1 = c.post(
+            f"{v12_env['up']}/v1/chat/completions",
+            json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "Say hi"}]},
+        )
+        r_vcr_2 = c.post(
+            f"{v12_env['up']}/v1/chat/completions",
+            json={"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "What is the weather?"}]},
+        )
+    assert r_vcr_1.headers.get("x-spider-vcr") == llm_flow["id"] and "Hello " in r_vcr_1.text
+    assert r_vcr_2.headers.get("x-spider-vcr") == llm_flow_2["id"] and "Sunny 24C" in r_vcr_2.text
+    mcp_srv.mock_manage(action="remove", rule_id=vcr_rule_1["id"])
+    mcp_srv.mock_manage(action="remove", rule_id=vcr_rule_2["id"])
+
+    # 5. MCP setup (exec_env) & HAR export/import
+    setup = json.loads(mcp_srv.spider_daemon(action="setup"))
+    assert "exec_env" in setup and "HTTP_PROXY" in setup["exec_env"]
+
+    har = json.loads(mcp_srv.flows_export(action="export_har"))
+    assert har["log"]["version"] == "1.2"
+    imp = json.loads(mcp_srv.flows_export(action="import_har", har_json=har, session="har-imported"))
+    assert imp["imported"] >= 1
+
+
+def test_mcp_headless_auto_start_and_stop(tmp_path):
+    """Verify spider_daemon auto-starts a headless daemon when none is running and stops it cleanly."""
+    iso_home = tmp_path / "iso_home"
+    proxy_p = _free_port()
+    api_p = _free_port()
+    old_home = os.environ.get("SPIDER_HOME")
+    old_api = os.environ.get("SPIDER_API_URL")
+    os.environ["SPIDER_HOME"] = str(iso_home)
+    os.environ["SPIDER_API_URL"] = f"http://127.0.0.1:{api_p}"
+    try:
+        st = json.loads(mcp_srv.spider_daemon(action="start", port=proxy_p, api_port=api_p))
+        assert st.get("auto_started") is True
+        assert st["proxy_port"] == proxy_p
+        stopped = json.loads(mcp_srv.spider_daemon(action="stop"))
+        assert stopped.get("shutting_down") is True
+    finally:
+        if old_home is None:
+            os.environ.pop("SPIDER_HOME", None)
+        else:
+            os.environ["SPIDER_HOME"] = old_home
+        if old_api is None:
+            os.environ.pop("SPIDER_API_URL", None)
+        else:
+            os.environ["SPIDER_API_URL"] = old_api
+

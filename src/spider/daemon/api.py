@@ -31,6 +31,7 @@ from .codegen import generate_code, parse_curl_command
 from .common import (
     EventBus,
     build_url,
+    filter_flows_by_content,
     flow_detail,
     flow_pred,
     header_value,
@@ -38,6 +39,7 @@ from .common import (
     sql_filters,
     summary,
 )
+from .llm import build_vcr_rule_from_flow
 from .openapi import flows_to_openapi
 from .rules import RuleEngine, RuleError
 from .scripts import SCRIPT_TEMPLATES, ScriptEngine
@@ -278,6 +280,7 @@ def create_app(state: AppState) -> Starlette:
             f["since"] = config.parse_duration(qp["since"])
         f["mocked"] = _bool(qp.get("mocked"))
         f["ws_only"] = _bool(qp.get("ws_only"))
+        f["llm_only"] = _bool(qp.get("llm_only"))
         if qp.get("since_mark"):
             mk = store.get_mark(qp["since_mark"], session=f.get("session"))
             if not mk:
@@ -309,6 +312,20 @@ def create_app(state: AppState) -> Starlette:
         limit = max(1, min(_int(qp.get("limit"), 20), 1000))
         offset = max(0, _int(qp.get("offset"), 0))
         order = "ASC" if qp.get("order") == "asc" else "DESC"
+        body_q = (qp.get("body_q") or "").strip() or None
+        header_q = (qp.get("header_q") or "").strip() or None
+        if body_q or header_q:
+            scan_limit = max(limit + offset, 500)
+            rows = await asyncio.to_thread(store.query_flows_full, where, params, scan_limit, 0, order)
+            try:
+                matched = await asyncio.to_thread(
+                    filter_flows_by_content, store, rows, body_q=body_q, header_q=header_q
+                )
+            except RuleError as e:
+                return err(e.code, str(e))
+            total = len(matched)
+            page = matched[offset : offset + limit]
+            return JSONResponse({"total": total, "truncated": total > offset + len(page), "items": page})
         total, rows = store.query_flows(where, params, limit, offset, order)
         return JSONResponse(
             {"total": total, "truncated": total > offset + len(rows), "items": [summary(r) for r in rows]}
@@ -901,6 +918,28 @@ def create_app(state: AppState) -> Starlette:
         src = payload.get("source") or request.headers.get("x-spider-client", "api")
         return JSONResponse(engine.create(rule_payload, source=src), status_code=201)
 
+    async def rule_vcr_from_flow(request: Request):
+        fid = request.path_params["id"]
+        row = store.get_flow(fid)
+        if not row:
+            return err("FLOW_NOT_FOUND", f"flow {fid} not found", 404)
+        if row["status"] is None:
+            return err("BAD_REQUEST", f"flow {fid} has no response to record as VCR mock")
+        payload = await read_json(request)
+        rule_payload = build_vcr_rule_from_flow(
+            store,
+            row,
+            name=payload.get("name"),
+            group=payload.get("group"),
+            ttl=str(payload.get("ttl") if payload.get("ttl") is not None else "0"),
+        )
+        if payload.get("session"):
+            rule_payload["session"] = payload["session"]
+        if payload.get("times"):
+            rule_payload["times"] = payload["times"]
+        src = payload.get("source") or request.headers.get("x-spider-client", "api")
+        return JSONResponse(engine.create(rule_payload, source=src), status_code=201)
+
     # ------------------------------------------------------------ breakpoints
     async def bp_list(request: Request):
         items = breakpoints.list_rules()
@@ -1176,6 +1215,7 @@ def create_app(state: AppState) -> Starlette:
         Route("/api/v1/rules/export.yaml", rules_export_yaml, methods=["GET"]),
         Route("/api/v1/rules/import.yaml", rules_import_yaml, methods=["POST"]),
         Route("/api/v1/rules/from-flow/{id}", rule_from_flow, methods=["POST"]),
+        Route("/api/v1/rules/vcr-from-flow/{id}", rule_vcr_from_flow, methods=["POST"]),
         Route("/api/v1/rules/{id}", rule_get, methods=["GET"]),
         Route("/api/v1/rules/{id}", rule_update, methods=["PATCH"]),
         Route("/api/v1/rules/{id}", rule_delete, methods=["DELETE"]),

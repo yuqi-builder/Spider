@@ -677,10 +677,13 @@ def flows_list(
     between: Annotated[str | None, typer.Option("--between", help="Flows between two marks 'markA,markB'.")] = None,
     no_baseline: Annotated[bool, typer.Option("--no-baseline", help="Exclude recorded baseline noise endpoints.")] = False,
     ws_only: Annotated[bool, typer.Option("--ws", help="Only WebSocket flows.")] = False,
+    llm_only: Annotated[bool, typer.Option("--llm", help="Only detected LLM / AI API flows.")] = False,
     mocked: Annotated[bool, typer.Option("--mocked", help="Only flows hit by a mock rule.")] = False,
     rule: Annotated[str | None, typer.Option("--rule", help="Only flows hit by a specific rule ID.")] = None,
     session: Annotated[str | None, typer.Option("--session", "-s", help="Filter by session.")] = None,
     q: Annotated[str | None, typer.Option("--q", help="Search substring in URL.")] = None,
+    body_q: Annotated[str | None, typer.Option("--body-q", help="Search request/response body (substring or 're:<regex>').")] = None,
+    header_q: Annotated[str | None, typer.Option("--header-q", help="Search request/response headers (substring or 're:<regex>').")] = None,
     limit: Annotated[int, typer.Option("--limit", "-n", help="Max flows to return.")] = 20,
     offset: Annotated[int, typer.Option("--offset", help="Pagination offset.")] = 0,
 ):
@@ -695,10 +698,13 @@ def flows_list(
         "between": between,
         "exclude_baseline": "1" if no_baseline else None,
         "ws_only": "1" if ws_only else None,
+        "llm_only": "1" if llm_only else None,
         "mocked": "1" if mocked else None,
         "rule": rule,
         "session": session,
         "q": q,
+        "body_q": body_q,
+        "header_q": header_q,
         "limit": limit,
         "offset": offset,
     }
@@ -1271,6 +1277,20 @@ def mock_dump(
         )
     else:
         print(text, end="")
+
+
+@mock_app.command("vcr")
+def mock_vcr(
+    flow_id: Annotated[str, typer.Argument(help="Captured flow ID (e.g. an LLM API call) to save as a VCR replay mock.")],
+    name: Annotated[str | None, typer.Option("--name", "-n")] = None,
+    group: Annotated[str | None, typer.Option("--group", "-g")] = None,
+    ttl: Annotated[str, typer.Option("--ttl", help="Rule TTL (default 0 = permanent).")] = "0",
+    session: Annotated[str | None, typer.Option("--session", "-s")] = None,
+):
+    """Record a deterministic VCR replay mock rule from a captured HTTP or LLM (JSON/SSE) flow."""
+    payload = {k: v for k, v in {"name": name, "group": group, "ttl": ttl, "session": session}.items() if v is not None}
+    data = _run(lambda: _client().post(f"/api/v1/rules/vcr-from-flow/{flow_id}", payload))
+    out.emit(data, lambda d: f"Created VCR mock {d['id']} ({d.get('name') or d['match_spec']})")
 
 
 @mock_app.command("schema")

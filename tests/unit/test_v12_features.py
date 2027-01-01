@@ -184,3 +184,113 @@ def test_build_exec_env():
     assert env["NODE_USE_ENV_PROXY"] == "1"
     assert "NODE_EXTRA_CA_CERTS" in env
     assert "SSL_CERT_FILE" in env
+
+
+def test_llm_parser_openai_anthropic_gemini():
+    from spider.daemon.llm import parse_llm_flow
+
+    # 1. OpenAI streaming SSE with reasoning + text + tool call + usage
+    oa_req = json.dumps(
+        {
+            "model": "gpt-4o",
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Check weather in Tokyo"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "get_weather"}}],
+        }
+    ).encode()
+    oa_sse = (
+        b'data: {"model":"gpt-4o","choices":[{"delta":{"reasoning_content":"Need weather."}}]}\n\n'
+        b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"Checking "}}]}\n\n'
+        b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"Tokyo!","tool_calls":[{"index":0,"id":"call_1","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Tokyo\\"}"}}]}}]}\n\n'
+        b'data: {"model":"gpt-4o","choices":[{"finish_reason":"tool_calls","delta":{}}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    oa = parse_llm_flow(
+        host="api.openai.com",
+        path="/v1/chat/completions",
+        req_body=oa_req,
+        resp_body=oa_sse,
+        resp_content_type="text/event-stream",
+    )
+    assert oa is not None
+    assert oa["provider"] == "openai"
+    assert oa["model"] == "gpt-4o"
+    assert oa["system"] == ["Be brief."]
+    assert oa["assistant_text"] == "Checking Tokyo!"
+    assert oa["thinking_text"] == "Need weather."
+    assert oa["assistant_tool_calls"][0]["name"] == "get_weather"
+    assert oa["usage"]["total_tokens"] == 150
+    assert oa["estimated_cost_usd"] is not None and oa["estimated_cost_usd"] > 0
+
+    # 2. Anthropic SSE with thinking + text + tool_use
+    ant_req = json.dumps(
+        {
+            "model": "claude-3-7-sonnet-20250219",
+            "system": "Act as QA.",
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+    ).encode()
+    ant_sse = (
+        b'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-3-7-sonnet-20250219","usage":{"input_tokens":40}}}\n\n'
+        b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan..."}}\n\n'
+        b'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello!"}}\n\n'
+        b'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"run_sql"}}\n\n'
+        b'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":\\"SELECT 1\\"}"}}\n\n'
+        b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}}\n\n'
+    )
+    ant = parse_llm_flow(
+        host="api.anthropic.com",
+        path="/v1/messages",
+        req_body=ant_req,
+        resp_body=ant_sse,
+        resp_content_type="text/event-stream",
+    )
+    assert ant is not None
+    assert ant["provider"] == "anthropic"
+    assert ant["thinking_text"] == "Plan..."
+    assert ant["assistant_text"] == "Hello!"
+    assert ant["assistant_tool_calls"][0]["name"] == "run_sql"
+    assert ant["usage"]["total_tokens"] == 60
+
+    # 3. Gemini JSON response
+    gem_req = json.dumps({"contents": [{"role": "user", "parts": [{"text": "Ping"}]}]}).encode()
+    gem_resp = json.dumps(
+        {
+            "modelVersion": "gemini-2.5-flash",
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"text": "Pong"}]},
+                }
+            ],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
+        }
+    ).encode()
+    gem = parse_llm_flow(
+        host="generativelanguage.googleapis.com",
+        path="/v1beta/models/gemini-2.5-flash:generateContent",
+        req_body=gem_req,
+        resp_body=gem_resp,
+        resp_content_type="application/json",
+    )
+    assert gem is not None
+    assert gem["provider"] == "gemini"
+    assert gem["assistant_text"] == "Pong"
+    assert gem["usage"]["total_tokens"] == 15
+
+
+def test_mcp_tool_count_consolidated():
+    from spider.mcp.server import mcp
+
+    tools = mcp._tool_manager.list_tools()
+    names = [t.name for t in tools]
+    assert len(names) == 20
+    assert "spider_daemon" in names
+    assert "spider_settings" in names
+    assert "flows_export" in names
+    assert "spider_breakpoint" in names
+    assert "spider_script" in names
+

@@ -1,3 +1,33 @@
+export interface LlmSummary {
+  provider: string;
+  model: string;
+  stream: boolean;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  total_tokens?: number | null;
+  tool_calls?: number;
+  estimated_cost_usd?: number | null;
+}
+
+export interface LlmDetail {
+  provider: string;
+  model: string;
+  stream: boolean;
+  system: string[];
+  messages: Array<{ role: string; content: string; tool_calls?: any[]; tool_call_id?: string }>;
+  tools: string[];
+  assistant_text: string;
+  thinking_text: string;
+  assistant_tool_calls: Array<{ id: string; name: string; arguments: string }>;
+  finish_reason?: string | null;
+  usage: {
+    input_tokens?: number | null;
+    output_tokens?: number | null;
+    total_tokens?: number | null;
+  };
+  estimated_cost_usd?: number | null;
+}
+
 export interface FlowSummary {
   id: string;
   time: number;
@@ -15,6 +45,8 @@ export interface FlowSummary {
   is_websocket?: boolean;
   ws_count?: number;
   error?: string;
+  llm?: LlmSummary;
+  match_context?: string;
 }
 
 export interface BodyView {
@@ -57,11 +89,12 @@ export interface CookieItem {
   sameSite?: string;
 }
 
-export interface FlowDetail extends FlowSummary {
+export interface FlowDetail extends Omit<FlowSummary, "llm"> {
   ts_end?: number;
   http_version?: string;
   req_size?: number;
   redacted?: boolean;
+  llm?: LlmDetail;
   request?: {
     headers?: [string, string][];
     cookies?: CookieItem[];

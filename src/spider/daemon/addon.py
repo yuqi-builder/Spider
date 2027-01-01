@@ -17,6 +17,7 @@ from mitmproxy import http
 from .. import config
 from .breakpoints import BreakpointManager
 from .common import EventBus
+from .llm import parse_llm_flow, summarize_llm_meta
 from .patch import PatchError, apply_patch
 from .rules import RuleEngine
 from .scripts import ScriptEngine
@@ -708,6 +709,16 @@ class SpiderAddon:
         if note:
             err = note if not err or "killed" in err.lower() else f"{note}; {err}"
         is_ws = is_websocket or bool(flow.websocket) or (resp is not None and resp.status_code == 101)
+        ct = resp.headers.get("content-type") if resp is not None else None
+        llm_meta = summarize_llm_meta(
+            parse_llm_flow(
+                host=host,
+                path=path,
+                req_body=req_body,
+                resp_body=resp_body,
+                resp_content_type=ct,
+            )
+        )
         return {
             "seq": seq,
             "id": fid,
@@ -727,7 +738,7 @@ class SpiderAddon:
             "resp_headers": [[k, v] for k, v in resp.headers.items(multi=True)] if resp is not None else None,
             "resp_body_bytes": resp_body,
             "resp_size": len(resp_body),
-            "content_type": resp.headers.get("content-type") if resp is not None else None,
+            "content_type": ct,
             "duration_ms": max(0.0, (ts_end - ts_start) * 1000),
             "error": err,
             "mocked_by": flow.metadata.get("spider_rule"),
@@ -735,4 +746,5 @@ class SpiderAddon:
             "is_websocket": int(is_ws),
             "ws_count": 0,
             "mapped_to": flow.metadata.get("spider_mapped_to"),
+            "llm_meta": llm_meta,
         }
